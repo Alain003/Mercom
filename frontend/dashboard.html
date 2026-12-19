@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Espace commerçant — Forma3D</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body data-page="dashboard">
+  <div id="app-header"></div>
+
+  <main class="dashboard container">
+    <div class="dash-head">
+      <div>
+        <h1>Espace commerçant</h1>
+        <p>Gérez vos produits, importez vos modèles 3D, définissez les surfaces personnalisables et suivez vos demandes de devis.</p>
+      </div>
+      <button class="btn btn-primary" id="new-product-btn" type="button">+ Nouveau produit</button>
+    </div>
+
+    <div class="dash-grid">
+      <aside class="panel dash-sidebar">
+        <div class="panel-head">
+          <h2 class="panel-title">Mes produits</h2>
+        </div>
+        <div id="product-list" class="product-list"></div>
+      </aside>
+      <section id="workspace" class="dash-workspace"></section>
+    </div>
+
+    <section class="panel orders-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Demandes de devis reçues</h2>
+        <button class="btn btn-ghost btn-sm" id="refresh-orders-btn" type="button">Actualiser</button>
+      </div>
+      <div id="orders-list"></div>
+    </section>
+  </main>
+
+  <div id="modal-root"></div>
+
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/dashboard.js"></script>
+</body>
+</html>

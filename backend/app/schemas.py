@@ -1,0 +1,70 @@
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class RegisterIn(BaseModel):
+    nom: str = Field(min_length=1, max_length=80)
+    email: str = Field(min_length=3, max_length=120)
+    password: str = Field(min_length=6, max_length=128)
+    role: Literal["merchant", "customer"] = "customer"
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+
+class ProductIn(BaseModel):
+    nom: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=2000)
+    categorie: str = Field(default="", max_length=60)
+    base_price: float = Field(default=0, ge=0)
+
+
+class ProductUpdate(BaseModel):
+    nom: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=2000)
+    categorie: str | None = Field(default=None, max_length=60)
+    base_price: float | None = Field(default=None, ge=0)
+    is_published: bool | None = None
+
+
+class OptionIn(BaseModel):
+    label: str = Field(min_length=1, max_length=80)
+    value: str = Field(min_length=1, max_length=80)
+    price_delta: float = Field(default=0, ge=0)
+    is_default: bool = False
+
+
+class SlotIn(BaseModel):
+    material_name: str = Field(min_length=1, max_length=120)
+    label: str = Field(min_length=1, max_length=80)
+    slot_type: Literal["color", "finish", "image"]
+    allow_image: bool = False
+    image_price_delta: float = Field(default=0, ge=0)
+    default_value: str | None = None
+    position: int = 0
+    options: list[OptionIn] = []
+
+
+class CustomizationIn(BaseModel):
+    slots: list[SlotIn] = []
+
+
+class ConfigIn(BaseModel):
+    product_id: int
+    nom: str = Field(default="", max_length=120)
+    selections: dict[str, dict[str, Any]] = {}
+
+
+class OrderIn(BaseModel):
+    share_code: str = Field(min_length=1, max_length=64)
+    customer_name: str = Field(min_length=1, max_length=120)
+    customer_email: str = Field(min_length=3, max_length=120)
+    quantity: int = Field(default=1, ge=1, le=1000)
+    message: str = Field(default="", max_length=2000)
+
+
+class OrderStatusIn(BaseModel):
+    status: Literal["pending", "accepted", "refused", "completed"]

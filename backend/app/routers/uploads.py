@@ -1,0 +1,112 @@
+import io
+import re
+import uuid
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from PIL import Image
+
+from .. import config
+from ..database import get_db
+
+router = APIRouter(tags=["uploads"])
+
+MODEL_NAME_RE = re.compile(r"^[0-9a-f]{32}\.glb$")
+TEXTURE_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp)$")
+
+IMAGE_FORMATS = {
+    "PNG": ("png", "image/png"),
+    "JPEG": ("jpg", "image/jpeg"),
+    "WEBP": ("webp", "image/webp"),
+}
+
+
+@router.get("/models/{filename}")
+def get_model(filename: str):
+    if not MODEL_NAME_RE.match(filename):
+        raise HTTPException(status_code=404, detail="Modèle introuvable")
+    path = config.MODELS_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Modèle introuvable")
+    return FileResponse(path, media_type="model/gltf-binary")
+
+
+@router.get("/uploads/textures/{filename}")
+def get_texture(filename: str):
+    match = TEXTURE_NAME_RE.match(filename)
+    if not match:
+        raise HTTPException(status_code=404, detail="Image introuvable")
+    path = config.TEXTURES_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Image introuvable")
+    media_types = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
+    return FileResponse(path, media_type=media_types[match.group(1)])
+
+
+@router.post("/uploads/texture", status_code=201)
+async def upload_texture(
+    product_id: int = Form(...),
+    slot_id: int = Form(...),
+    file: UploadFile = File(...),
+):
+    data = await file.read(config.MAX_IMAGE_SIZE + 1)
+    if len(data) > config.MAX_IMAGE_SIZE:
+        raise HTTPException(status_code=413, detail="Image trop volumineuse (5 Mo maximum)")
+    if not data:
+        raise HTTPException(status_code=400, detail="Fichier vide")
+
+    with get_db() as db:
+        product = db.execute("SELECT id FROM products WHERE id = ?", (product_id,)).fetchone()
+        if product is None:
+            raise HTTPException(status_code=404, detail="Produit introuvable")
+        slot = db.execute(
+            "SELECT * FROM customization_slots WHERE id = ? AND product_id = ?",
+            (slot_id, product_id),
+        ).fetchone()
+        if slot is None:
+            raise HTTPException(status_code=404, detail="Surface introuvable")
+        if slot["slot_type"] != "image" or not slot["allow_image"]:
+            raise HTTPException(status_code=400, detail="Cette surface n'accepte pas d'image")
+
+        try:
+            probe = Image.open(io.BytesIO(data))
+            probe.verify()
+            img = Image.open(io.BytesIO(data))
+            fmt = img.format
+            width, height = img.size
+        except Exception:
+            raise HTTPException(status_code=415, detail="Fichier image invalide ou corrompu")
+
+        if fmt not in IMAGE_FORMATS:
+            raise HTTPException(
+                status_code=415, detail="Format d'image non supporté (PNG, JPEG ou WebP)"
+            )
+        if width > config.MAX_IMAGE_DIMENSION or height > config.MAX_IMAGE_DIMENSION:
+            raise HTTPException(
+                status_code=400, detail="Image trop grande (4096 px maximum par côté)"
+            )
+
+        ext, content_type = IMAGE_FORMATS[fmt]
+        filename = f"{uuid.uuid4().hex}.{ext}"
+        (config.TEXTURES_DIR / filename).write_bytes(data)
+        cur = db.execute(
+            "INSERT INTO texture_uploads (product_id, slot_id, filename, original_name, content_type, size) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                product_id,
+                slot_id,
+                filename,
+                (file.filename or "image")[:120],
+                content_type,
+                len(data),
+            ),
+        )
+        upload_id = cur.lastrowid
+
+    return {
+        "id": upload_id,
+        "url": f"/api/uploads/textures/{filename}",
+        "filename": filename,
+        "content_type": content_type,
+        "size": len(data),
+    }

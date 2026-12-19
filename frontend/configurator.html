@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Configurateur 3D — Forma3D</title>
+  <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body data-page="configurator">
+  <div id="app-header"></div>
+
+  <main class="config-page">
+    <section class="viewport-wrap">
+      <div id="viewer" class="viewer"></div>
+
+      <div class="viewer-overlay-top">
+        <a class="back-link" href="index.html">← Catalogue</a>
+        <div class="viewer-product">
+          <span class="badge badge-cat" id="product-cat" hidden></span>
+          <h1 id="product-name">Chargement…</h1>
+          <p class="muted" id="product-merchant"></p>
+        </div>
+      </div>
+
+      <div class="viewer-hint" id="viewer-hint">Glisser pour pivoter · Molette pour zoomer</div>
+      <div class="viewer-status" id="viewer-status">
+        <div class="status-card"><div class="spinner"></div><span id="viewer-status-text">Initialisation de la scène 3D…</span></div>
+      </div>
+    </section>
+
+    <aside class="config-panel">
+      <div class="panel-scroll" id="config-controls">
+        <div class="page-loading"><div class="spinner"></div><span>Chargement du produit…</span></div>
+      </div>
+      <div class="panel-footer">
+        <div class="total-row">
+          <span>Total configuré</span>
+          <strong id="total-price">—</strong>
+        </div>
+        <div class="panel-actions">
+          <button class="btn btn-secondary" id="share-btn" type="button" disabled>Partager</button>
+          <button class="btn btn-primary" id="quote-btn" type="button" disabled>Demander un devis</button>
+        </div>
+        <div id="share-box" class="share-box hidden"></div>
+      </div>
+    </aside>
+  </main>
+
+  <div id="modal-root"></div>
+
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script type="module" src="js/configurator.js"></script>
+</body>
+</html>

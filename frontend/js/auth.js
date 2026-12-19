@@ -1,0 +1,167 @@
+(function () {
+  const page = document.body.dataset.page;
+
+  function showError(node, message) {
+    if (!node) return;
+    node.textContent = message;
+    node.classList.remove("hidden");
+  }
+
+  function redirectAfterAuth(user) {
+    const next = window.Layout.safeNextUrl();
+    if (next) {
+      window.location.href = next;
+      return;
+    }
+    window.location.href = user.role === "merchant" ? "dashboard.html" : "index.html";
+  }
+
+  const GOOGLE_ERROR_MESSAGES = {
+    config: "La connexion Google n'est pas disponible pour le moment.",
+    access_denied: "Connexion Google annulée.",
+    state: "La session de connexion Google a expiré. Réessayez.",
+    exchange: "Impossible de valider la connexion Google. Réessayez.",
+    email: "Impossible d'utiliser cette adresse e-mail Google (absente ou non vérifiée).",
+    merchant_account:
+      "Cette adresse e-mail est liée à un compte commerçant. Connectez-vous avec votre mot de passe.",
+    google: "La connexion Google a échoué. Réessayez.",
+  };
+
+  function showGoogleError(errorBox) {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("google_error");
+    if (!code) return;
+    params.delete("google_error");
+    const query = params.toString();
+    const url = window.location.pathname + (query ? "?" + query : "") + window.location.hash;
+    window.history.replaceState(null, "", url);
+    showError(errorBox, GOOGLE_ERROR_MESSAGES[code] || GOOGLE_ERROR_MESSAGES.google);
+  }
+
+  async function completeGoogleLogin(errorBox) {
+    const hash = window.location.hash || "";
+    if (!hash.startsWith("#google_token=")) return false;
+    const token = decodeURIComponent(hash.slice("#google_token=".length).split("&")[0]);
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    if (!token) {
+      showError(errorBox, GOOGLE_ERROR_MESSAGES.google);
+      return false;
+    }
+    errorBox.classList.add("hidden");
+    API.setAuth(token, null);
+    try {
+      const user = await API.api("/auth/me");
+      API.setAuth(token, user);
+      redirectAfterAuth(user);
+      return true;
+    } catch (err) {
+      API.clearAuth();
+      showError(errorBox, "La connexion Google a échoué. Réessayez.");
+      return false;
+    }
+  }
+
+  async function initGoogleAuth() {
+    const btn = document.getElementById("google-btn");
+    const hint = document.getElementById("google-hint");
+    if (!btn) return;
+    let enabled = false;
+    try {
+      const data = await API.api("/auth/providers", { auth: false });
+      enabled = Boolean(data && data.google);
+    } catch (err) {
+      enabled = false;
+    }
+    if (enabled) {
+      if (hint && page === "register") {
+        hint.textContent = "La connexion Google crée un compte client.";
+        hint.classList.remove("hidden");
+      }
+      return;
+    }
+    btn.classList.add("disabled");
+    btn.removeAttribute("href");
+    btn.setAttribute("aria-disabled", "true");
+    btn.setAttribute("tabindex", "-1");
+    if (hint) {
+      hint.textContent = "Connexion Google non configurée.";
+      hint.classList.remove("hidden");
+    }
+  }
+
+  if (page === "login") {
+    const form = document.getElementById("login-form");
+    const errorBox = document.getElementById("login-error");
+    const submit = document.getElementById("login-submit");
+    showGoogleError(errorBox);
+    completeGoogleLogin(errorBox);
+    initGoogleAuth();
+    if (form) {
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        errorBox.classList.add("hidden");
+        const email = form.email.value.trim();
+        const password = form.password.value;
+        if (!email || !password) {
+          showError(errorBox, "Renseignez votre e-mail et votre mot de passe.");
+          return;
+        }
+        submit.disabled = true;
+        submit.textContent = "Connexion…";
+        try {
+          const data = await API.api("/auth/login", {
+            method: "POST",
+            body: { email, password },
+            auth: false,
+          });
+          API.setAuth(data.access_token, data.user);
+          redirectAfterAuth(data.user);
+        } catch (err) {
+          showError(errorBox, err.message);
+          submit.disabled = false;
+          submit.textContent = "Se connecter";
+        }
+      });
+    }
+  }
+
+  if (page === "register") {
+    const form = document.getElementById("register-form");
+    const errorBox = document.getElementById("register-error");
+    const submit = document.getElementById("register-submit");
+    initGoogleAuth();
+    if (form) {
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        errorBox.classList.add("hidden");
+        const nom = form.nom.value.trim();
+        const email = form.email.value.trim();
+        const password = form.password.value;
+        const role = form.role.value;
+        if (!nom || !email) {
+          showError(errorBox, "Renseignez votre nom et votre e-mail.");
+          return;
+        }
+        if (password.length < 6) {
+          showError(errorBox, "Le mot de passe doit contenir au moins 6 caractères.");
+          return;
+        }
+        submit.disabled = true;
+        submit.textContent = "Création du compte…";
+        try {
+          const data = await API.api("/auth/register", {
+            method: "POST",
+            body: { nom, email, password, role },
+            auth: false,
+          });
+          API.setAuth(data.access_token, data.user);
+          redirectAfterAuth(data.user);
+        } catch (err) {
+          showError(errorBox, err.message);
+          submit.disabled = false;
+          submit.textContent = "Créer mon compte";
+        }
+      });
+    }
+  }
+})();

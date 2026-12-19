@@ -1,0 +1,15 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Configuration & données locales
+.env
+backend/data/
+backend/uploads/
+
+# Divers
+.DS_Store
+Thumbs.db

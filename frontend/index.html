@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Forma3D — Configurateur 3D pour commerçants</title>
+  <meta name="description" content="Forma3D permet aux commerçants de proposer leurs produits en 3D personnalisable : couleurs, finitions et images client appliquées en temps réel.">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body data-page="catalog">
+  <div id="app-header"></div>
+
+  <main>
+    <section class="hero container">
+      <span class="hero-eyebrow">Configurateur 3D pour commerçants et industriels</span>
+      <h1>Vos produits, <span class="grad">personnalisables en 3D</span> par vos clients.</h1>
+      <p class="lead">
+        Importez vos modèles 3D (.glb), choisissez les surfaces à personnaliser — couleurs, finitions
+        ou image importée par le client — et recevez directement les demandes de devis.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="#catalogue">Découvrir le catalogue</a>
+        <a class="btn btn-secondary" href="dashboard.html">Espace commerçant</a>
+      </div>
+    </section>
+
+    <section class="container">
+      <div class="features">
+        <article class="feature">
+          <div class="feature-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>
+          </div>
+          <h3>Personnalisation en direct</h3>
+          <p>Couleurs, finitions et textures s'appliquent instantanément sur le modèle 3D, avec le prix recalculé en temps réel.</p>
+        </article>
+        <article class="feature">
+          <div class="feature-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+          </div>
+          <h3>Image client sur une surface</h3>
+          <p>Le client importe sa propre image (logo, visuel) et la voit s'appliquer sur la surface choisie de votre produit.</p>
+        </article>
+        <article class="feature">
+          <div class="feature-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M9 13h6M9 17h6"/></svg>
+          </div>
+          <h3>Partage et devis</h3>
+          <p>Chaque configuration est partageable par lien. Le client envoie une demande de devis, que le commerçant suit depuis son espace.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="catalog-section container" id="catalogue">
+      <div class="section-head">
+        <div>
+          <h2>Catalogue des produits configurables</h2>
+          <p id="catalog-count">Chargement…</p>
+        </div>
+        <div class="search-box">
+          <input class="input" id="catalog-search" type="search" placeholder="Rechercher un produit, une catégorie…" aria-label="Rechercher dans le catalogue">
+        </div>
+      </div>
+      <div id="catalog-grid" class="catalog-grid"></div>
+    </section>
+  </main>
+
+  <script src="js/api.js"></script>
+  <script src="js/layout.js"></script>
+  <script src="js/catalog.js"></script>
+</body>
+</html>
