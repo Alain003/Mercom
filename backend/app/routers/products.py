@@ -318,18 +318,22 @@ def update_customization(
                             status_code=400,
                             detail=f"Finition invalide pour « {option.label} »",
                         )
-            elif slot.options:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Une surface image n'accepte pas d'options couleur/finition",
-                )
+            elif slot.slot_type == "image":
+                for option in slot.options:
+                    if not option.label.strip():
+                        raise HTTPException(status_code=400, detail="Libellé d'option requis")
+                    if not HEX_RE.match(option.value):
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Couleur invalide pour « {option.label} » (format #RRGGBB attendu)",
+                        )
 
         db.execute("DELETE FROM customization_slots WHERE product_id = ?", (product_id,))
         for position, slot in enumerate(payload.slots):
             label = slot.label.strip()
             options = [opt.model_copy() for opt in slot.options]
             default_value = None
-            if slot.slot_type in ("color", "finish"):
+            if options:
                 if not any(opt.is_default for opt in options):
                     options[0].is_default = True
                 default_value = next(opt.value for opt in options if opt.is_default)
@@ -349,7 +353,7 @@ def update_customization(
                 ),
             )
             slot_id = cur.lastrowid
-            if slot.slot_type in ("color", "finish"):
+            if options:
                 default_taken = False
                 for option in options:
                     is_default = 1 if (option.is_default and not default_taken) else 0

@@ -93,6 +93,14 @@
     const form = document.getElementById("login-form");
     const errorBox = document.getElementById("login-error");
     const submit = document.getElementById("login-submit");
+    const params = new URLSearchParams(window.location.search);
+    const businessCard = document.getElementById("business-card");
+    if (
+      businessCard &&
+      (params.get("business") === "1" || (params.get("next") || "").includes("dashboard.html"))
+    ) {
+      businessCard.classList.remove("hidden");
+    }
     showGoogleError(errorBox);
     completeGoogleLogin(errorBox);
     initGoogleAuth();
@@ -137,7 +145,6 @@
         const nom = form.nom.value.trim();
         const email = form.email.value.trim();
         const password = form.password.value;
-        const role = form.role.value;
         if (!nom || !email) {
           showError(errorBox, "Renseignez votre nom et votre e-mail.");
           return;
@@ -151,7 +158,7 @@
         try {
           const data = await API.api("/auth/register", {
             method: "POST",
-            body: { nom, email, password, role },
+            body: { nom, email, password, role: "customer" },
             auth: false,
           });
           API.setAuth(data.access_token, data.user);

@@ -483,6 +483,98 @@ def test_configurations_uploads_and_orders(client, ctx):
     assert res.status_code == 404
 
 
+def test_image_surface_with_colors(client, ctx):
+    mt = ctx["merchant_token"]
+    product = client.post(
+        "/api/products",
+        json={"nom": "Image Couleur", "description": "", "categorie": "Test", "base_price": 100},
+        headers=auth(mt),
+    ).json()
+    pid = product["id"]
+    glb = build_sample_glb()
+    assert client.post(
+        f"/api/products/{pid}/model",
+        files={"file": ("m.glb", glb, "model/gltf-binary")},
+        headers=auth(mt),
+    ).status_code == 200
+
+    bad = {
+        "slots": [
+            {
+                "material_name": "Plaque",
+                "label": "Plaque",
+                "slot_type": "image",
+                "options": [
+                    {"label": "Invalide", "value": "bleu", "price_delta": 0, "is_default": True}
+                ],
+            }
+        ]
+    }
+    res = client.put(f"/api/products/{pid}/customization", json=bad, headers=auth(mt))
+    assert res.status_code == 400
+
+    payload = {
+        "slots": [
+            {
+                "material_name": "Plaque",
+                "label": "Plaque",
+                "slot_type": "image",
+                "image_price_delta": 15,
+                "options": [
+                    {"label": "Blanc", "value": "#ffffff", "price_delta": 0, "is_default": True},
+                    {"label": "Noir", "value": "#111111", "price_delta": 20},
+                ],
+            }
+        ]
+    }
+    res = client.put(f"/api/products/{pid}/customization", json=payload, headers=auth(mt))
+    assert res.status_code == 200, res.text
+    slot = res.json()["slots"][0]
+    assert slot["slot_type"] == "image" and slot["allow_image"] is True
+    assert len(slot["options"]) == 2
+    noir = next(o for o in slot["options"] if o["label"] == "Noir")
+    assert client.patch(
+        f"/api/products/{pid}", json={"is_published": True}, headers=auth(mt)
+    ).status_code == 200
+
+    img = Image.new("RGB", (32, 32), (10, 20, 30))
+    buffer = io.BytesIO()
+    img.save(buffer, format="PNG")
+    res = client.post(
+        "/api/uploads/texture",
+        data={"product_id": str(pid), "slot_id": str(slot["id"])},
+        files={"file": ("logo.png", buffer.getvalue(), "image/png")},
+    )
+    assert res.status_code == 201, res.text
+    upload = res.json()
+
+    res = client.post(
+        "/api/configurations",
+        json={
+            "product_id": pid,
+            "selections": {
+                str(slot["id"]): {"option_id": noir["id"], "texture_upload_id": upload["id"]}
+            },
+        },
+    )
+    assert res.status_code == 201, res.text
+    cfg = res.json()
+    assert cfg["total_price"] == 135.0
+    kinds = {entry["slot_type"]: entry for entry in cfg["selections"]}
+    assert kinds["color"]["value"] == "#111111" and kinds["color"]["price_delta"] == 20.0
+    assert kinds["image"]["url"] == upload["url"] and kinds["image"]["price_delta"] == 15.0
+
+    res = client.post(
+        "/api/configurations",
+        json={
+            "product_id": pid,
+            "selections": {str(slot["id"]): {"texture_upload_id": upload["id"]}},
+        },
+    )
+    assert res.status_code == 201, res.text
+    assert res.json()["total_price"] == 115.0
+
+
 def _google_state(client) -> str:
     res = client.get("/api/auth/google/login", follow_redirects=False)
     assert res.status_code == 302

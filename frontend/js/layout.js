@@ -1,3 +1,5 @@
+const CONTACT_EMAIL = "alainwii4755@gmail.com";
+
 function escapeHtml(value) {
   return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
     "&": "&amp;",
@@ -12,7 +14,7 @@ function formatPrice(value) {
   const num = Number(value || 0);
   return new Intl.NumberFormat("fr-FR", {
     style: "currency",
-    currency: "EUR",
+    currency: "MGA",
   }).format(num);
 }
 
@@ -64,14 +66,28 @@ function renderHeader() {
     nav += link("dashboard.html", "Espace commerçant", "dashboard");
   }
 
+  const merchantCta = document.getElementById("hero-merchant-btn");
+  if (merchantCta) {
+    if (user && user.role !== "merchant") {
+      merchantCta.remove();
+    } else if (!user) {
+      merchantCta.href = "login.html?business=1&next=dashboard.html";
+    }
+  }
+
   let account = "";
   if (user) {
     const isMerchant = user.role === "merchant";
+    const contact = isMerchant
+      ? ""
+      : '<a class="btn btn-ghost btn-sm" href="mailto:' + CONTACT_EMAIL +
+        "?subject=Forma3D%20-%20Contact%20client\">Contact</a>";
     account =
       '<span class="user-chip"><span class="user-name">' + escapeHtml(user.nom) + "</span>" +
       '<span class="role-badge role-' + escapeHtml(user.role) + '">' +
       (isMerchant ? "Commerçant" : "Client") +
       "</span></span>" +
+      contact +
       '<button class="btn btn-ghost btn-sm" id="logout-btn" type="button">Déconnexion</button>';
   } else {
     account =

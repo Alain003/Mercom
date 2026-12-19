@@ -148,7 +148,7 @@
       '<input class="input" id="pf-nom" value="' + esc(p.nom) + '" maxlength="120" required></div>' +
       '<div class="field"><label class="field-label" for="pf-cat">Catégorie</label>' +
       '<input class="input" id="pf-cat" value="' + esc(p.categorie) + '" maxlength="60" placeholder="Ex : Éclairage, Mobilier…"></div>' +
-      '<div class="field"><label class="field-label" for="pf-price">Prix de base (€)</label>' +
+      '<div class="field"><label class="field-label" for="pf-price">Prix de base (MGA)</label>' +
       '<input class="input" id="pf-price" type="number" min="0" step="0.01" value="' + Number(p.base_price).toFixed(2) + '"></div>' +
       '<div class="field field-full"><label class="field-label" for="pf-desc">Description</label>' +
       '<textarea class="input" id="pf-desc" maxlength="2000">' + esc(p.description) + "</textarea></div>" +
@@ -214,7 +214,7 @@
       '<div class="option-row type-color">' +
       '<input class="input opt-label" type="text" value="' + esc(opt.label) + '" placeholder="Nom de la couleur" maxlength="80">' +
       '<input type="color" class="opt-value" value="' + colorValue + '" title="Couleur">' +
-      '<input class="input opt-delta" type="number" min="0" step="0.01" value="' + Number(opt.price_delta || 0).toFixed(2) + '" title="Supplément de prix (€)">' +
+      '<input class="input opt-delta" type="number" min="0" step="0.01" value="' + Number(opt.price_delta || 0).toFixed(2) + '" title="Supplément de prix (MGA)">' +
       '<label class="option-default" title="Option par défaut"><input type="radio" name="default-' + uid + '" class="opt-default"' + (isDefault ? " checked" : "") + ">Défaut</label>" +
       '<button type="button" class="icon-btn remove-option-btn" title="Supprimer cette option" aria-label="Supprimer cette option">×</button>' +
       "</div>"
@@ -232,7 +232,7 @@
       '<div class="option-row type-finish">' +
       '<input class="input opt-label" type="text" value="' + esc(opt.label) + '" placeholder="Nom de la finition" maxlength="80">' +
       '<select class="input opt-value" title="Finition">' + options + "</select>" +
-      '<input class="input opt-delta" type="number" min="0" step="0.01" value="' + Number(opt.price_delta || 0).toFixed(2) + '" title="Supplément de prix (€)">' +
+      '<input class="input opt-delta" type="number" min="0" step="0.01" value="' + Number(opt.price_delta || 0).toFixed(2) + '" title="Supplément de prix (MGA)">' +
       '<label class="option-default" title="Option par défaut"><input type="radio" name="default-' + uid + '" class="opt-default"' + (isDefault ? " checked" : "") + ">Défaut</label>" +
       '<button type="button" class="icon-btn remove-option-btn" title="Supprimer cette option" aria-label="Supprimer cette option">×</button>' +
       "</div>"
@@ -291,6 +291,10 @@
         }
         const imageDelta =
           slot && slot.slot_type === "image" ? Number(slot.image_price_delta || 0) : 0;
+        const imageOptions = slot && slot.slot_type === "image" ? options : [];
+        const imageColorRows = imageOptions
+          .map((opt, i) => colorRowHtml(opt, uid, hasDefault ? opt.is_default : i === 0))
+          .join("");
 
         return (
           '<div class="editor-card" data-material="' + esc(m.name) + '" data-uid="' + uid + '">' +
@@ -321,8 +325,14 @@
           '<div class="type-section type-image' + (slotType === "image" ? "" : " hidden") + '">' +
           '<div class="info-box" style="margin-bottom:10px">Le client pourra importer sa propre image, appliquée en texture sur cette surface. ' +
           "Le modèle doit avoir des coordonnées UV correctes sur ce matériau.</div>" +
-          '<div class="field" style="margin:0;max-width:260px"><label class="field-label">Supplément image personnalisée (€)</label>' +
+          '<div class="field" style="margin:0;max-width:260px"><label class="field-label">Supplément image personnalisée (MGA)</label>' +
           '<input class="input image-delta" type="number" min="0" step="0.01" value="' + imageDelta.toFixed(2) + '"></div>' +
+          '<label class="switch" style="margin-top:14px"><input type="checkbox" class="image-color-toggle"' +
+          (imageOptions.length ? " checked" : "") + ">Proposer aussi des couleurs</label>" +
+          '<div class="image-color-body' + (imageOptions.length ? "" : " hidden") + '">' +
+          '<div class="options-rows">' + imageColorRows + "</div>" +
+          '<button type="button" class="btn btn-ghost btn-sm add-option-btn">+ Ajouter une couleur</button>' +
+          "</div>" +
           "</div>" +
           "</div></div>"
         );
@@ -433,7 +443,8 @@
       const section = btn.closest(".type-section");
       const rows = section.querySelector(".options-rows");
       const uid = card.dataset.uid;
-      const isColor = section.classList.contains("type-color");
+      const isColor =
+        section.classList.contains("type-color") || section.classList.contains("type-image");
       rows.insertAdjacentHTML(
         "beforeend",
         isColor
@@ -460,6 +471,20 @@
     if (target.matches(".slot-enabled")) {
       const card = target.closest(".editor-card");
       card.querySelector(".editor-body").classList.toggle("hidden", !target.checked);
+      return;
+    }
+
+    if (target.matches(".image-color-toggle")) {
+      const card = target.closest(".editor-card");
+      const body = card.querySelector(".image-color-body");
+      body.classList.toggle("hidden", !target.checked);
+      const rows = body.querySelector(".options-rows");
+      if (target.checked && rows && !rows.children.length) {
+        rows.insertAdjacentHTML(
+          "beforeend",
+          colorRowHtml({ label: "Bleu", value: "#4f8cff", price_delta: 0 }, card.dataset.uid, true)
+        );
+      }
       return;
     }
 
@@ -493,6 +518,36 @@
       }
     }
   });
+
+  function collectOptionRows(rows, label, errors) {
+    const options = [];
+    let defaultTaken = false;
+    let anyDefaultChecked = rows.some((row) => row.querySelector(".opt-default").checked);
+    rows.forEach((row, index) => {
+      const optLabel = row.querySelector(".opt-label").value.trim();
+      const value = row.querySelector(".opt-value").value;
+      const delta = parseFloat(row.querySelector(".opt-delta").value);
+      let isDefault = row.querySelector(".opt-default").checked;
+      if (!anyDefaultChecked && index === 0) {
+        isDefault = true;
+        row.querySelector(".opt-default").checked = true;
+        anyDefaultChecked = true;
+      }
+      if (isDefault && defaultTaken) isDefault = false;
+      if (isDefault) defaultTaken = true;
+      if (!optLabel) {
+        errors.push("Nom d'option requis pour « " + label + " »");
+        return;
+      }
+      options.push({
+        label: optLabel,
+        value,
+        price_delta: Number.isFinite(delta) && delta > 0 ? delta : 0,
+        is_default: isDefault,
+      });
+    });
+    return options;
+  }
 
   workspaceEl.addEventListener("submit", async (event) => {
     const form = event.target;
@@ -546,13 +601,19 @@
         }
         if (slotType === "image") {
           const delta = parseFloat(card.querySelector(".image-delta").value);
+          const colorToggle = card.querySelector(".image-color-toggle");
+          let options = [];
+          if (colorToggle && colorToggle.checked) {
+            const colorRows = Array.from(card.querySelectorAll(".image-color-body .option-row"));
+            options = collectOptionRows(colorRows, label, errors);
+          }
           slotsPayload.push({
             material_name: materialName,
             label,
             slot_type: "image",
             allow_image: true,
             image_price_delta: Number.isFinite(delta) && delta > 0 ? delta : 0,
-            options: [],
+            options,
           });
           continue;
         }
@@ -561,32 +622,7 @@
           errors.push("Ajoutez au moins une option pour « " + label + " »");
           continue;
         }
-        let defaultTaken = false;
-        let anyDefaultChecked = rows.some((row) => row.querySelector(".opt-default").checked);
-        const options = [];
-        rows.forEach((row, index) => {
-          const optLabel = row.querySelector(".opt-label").value.trim();
-          const value = row.querySelector(".opt-value").value;
-          const delta = parseFloat(row.querySelector(".opt-delta").value);
-          let isDefault = row.querySelector(".opt-default").checked;
-          if (!anyDefaultChecked && index === 0) {
-            isDefault = true;
-            row.querySelector(".opt-default").checked = true;
-            anyDefaultChecked = true;
-          }
-          if (isDefault && defaultTaken) isDefault = false;
-          if (isDefault) defaultTaken = true;
-          if (!optLabel) {
-            errors.push("Nom d'option requis pour « " + label + " »");
-            return;
-          }
-          options.push({
-            label: optLabel,
-            value,
-            price_delta: Number.isFinite(delta) && delta > 0 ? delta : 0,
-            is_default: isDefault,
-          });
-        });
+        const options = collectOptionRows(rows, label, errors);
         slotsPayload.push({
           material_name: materialName,
           label,
@@ -767,7 +803,7 @@
       '<input class="input" id="np-nom" name="nom" maxlength="120" placeholder="Ex : Lampe d\'atelier" required></div>' +
       '<div class="field"><label class="field-label" for="np-cat">Catégorie</label>' +
       '<input class="input" id="np-cat" name="categorie" maxlength="60" placeholder="Ex : Éclairage"></div>' +
-      '<div class="field"><label class="field-label" for="np-price">Prix de base (€)</label>' +
+      '<div class="field"><label class="field-label" for="np-price">Prix de base (MGA)</label>' +
       '<input class="input" id="np-price" name="base_price" type="number" min="0" step="0.01" value="0"></div>' +
       '<div class="field field-full"><label class="field-label" for="np-desc">Description</label>' +
       '<textarea class="input" id="np-desc" name="description" maxlength="2000" placeholder="Décrivez votre produit…"></textarea></div>' +

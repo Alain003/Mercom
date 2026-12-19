@@ -566,6 +566,8 @@ input[type="file"]::file-selector-button {
   min-height: calc(100vh - var(--header-h));
   display: grid;
   place-items: center;
+  align-content: center;
+  gap: 18px;
   padding: 36px 18px 60px;
 }
 
@@ -596,6 +598,26 @@ input[type="file"]::file-selector-button {
   margin-top: 18px;
   color: var(--muted);
   font-size: 0.9rem;
+}
+
+.business-card {
+  border-color: rgba(79, 140, 255, 0.4);
+}
+
+.business-card h2 {
+  font-size: 1.15rem;
+  margin: 10px 0 6px;
+}
+
+.business-card .auth-sub {
+  margin-bottom: 16px;
+}
+
+.business-contact {
+  text-align: center;
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 0.86rem;
 }
 
 .google-block {
@@ -876,6 +898,28 @@ input[type="file"]::file-selector-button {
   transform-style: preserve-3d;
   transform: rotateX(-22deg) rotateY(35deg);
   animation: cube-spin 16s linear infinite;
+  transition: opacity 0.35s ease;
+}
+
+.product-thumb {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0;
+  transition: opacity 0.35s ease;
+  pointer-events: none;
+}
+
+.product-art.has-thumb .product-thumb {
+  opacity: 1;
+}
+
+.product-art.has-thumb .cube {
+  opacity: 0;
+  animation: none;
 }
 
 .cube div {

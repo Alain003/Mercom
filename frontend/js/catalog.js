@@ -6,6 +6,76 @@
 
   let products = [];
 
+  const THUMB_STORAGE_PREFIX = "forma3d:thumb:";
+  const thumbPromises = new Map();
+  let thumbChain = Promise.resolve();
+  let thumbModulePromise = null;
+
+  function loadThumbModule() {
+    if (!thumbModulePromise) thumbModulePromise = import("./thumbnail.js");
+    return thumbModulePromise;
+  }
+
+  function readStoredThumb(url) {
+    try {
+      return window.sessionStorage.getItem(THUMB_STORAGE_PREFIX + url) || "";
+    } catch (err) {
+      return "";
+    }
+  }
+
+  function writeStoredThumb(url, dataUrl) {
+    try {
+      window.sessionStorage.setItem(THUMB_STORAGE_PREFIX + url, dataUrl);
+    } catch (err) {
+      /* quota dépassé ou stockage désactivé : la miniature reste en mémoire */
+    }
+  }
+
+  function loadThumbnail(url) {
+    if (thumbPromises.has(url)) return thumbPromises.get(url);
+    const stored = readStoredThumb(url);
+    let promise;
+    if (stored) {
+      promise = Promise.resolve(stored);
+    } else {
+      promise = new Promise((resolve) => {
+        thumbChain = thumbChain.then(async () => {
+          try {
+            const mod = await loadThumbModule();
+            const dataUrl = await mod.renderTopThumbnail(url);
+            writeStoredThumb(url, dataUrl);
+            resolve(dataUrl);
+          } catch (err) {
+            console.warn("Miniature 3D indisponible pour " + url, err);
+            resolve(null);
+          }
+        });
+      });
+    }
+    thumbPromises.set(url, promise);
+    return promise;
+  }
+
+  function applyThumb(node, dataUrl) {
+    if (!dataUrl || !node.isConnected) return;
+    const img = document.createElement("img");
+    img.className = "product-thumb";
+    img.alt = "";
+    img.decoding = "async";
+    img.src = dataUrl;
+    img.addEventListener("load", () => node.classList.add("has-thumb"));
+    node.appendChild(img);
+  }
+
+  function hydrateThumbnails() {
+    grid.querySelectorAll(".product-art[data-model-url]").forEach((node) => {
+      const url = node.dataset.modelUrl;
+      if (!url) return;
+      loadThumbnail(url).then((dataUrl) => applyThumb(node, dataUrl));
+    });
+  }
+
   function cardHtml(product) {
     const cat = product.categorie
       ? '<span class="badge badge-cat">' + Layout.escapeHtml(product.categorie) + "</span>"
@@ -14,11 +84,15 @@
       ? Layout.escapeHtml(product.description)
       : "Produit personnalisable en 3D.";
     const ready = product.has_model
-      ? '<a class="btn btn-primary btn-sm" href="configurator.html?id=' + product.id + '">Configurer en 3D</a>'
+      ? '<a class="btn btn-primary btn-sm" href="configurator.html?id=' + product.id + '">Personnaliser</a>'
       : '<span class="badge badge-draft">Bientôt disponible</span>';
+    const modelAttr =
+      product.has_model && product.model_url
+        ? ' data-model-url="' + Layout.escapeHtml(product.model_url) + '"'
+        : "";
     return (
       '<article class="product-card">' +
-      '<div class="product-art" aria-hidden="true"><div class="cube">' +
+      '<div class="product-art" aria-hidden="true"' + modelAttr + '><div class="cube">' +
       '<div class="f-front"></div><div class="f-back"></div><div class="f-right"></div>' +
       '<div class="f-left"></div><div class="f-top"></div><div class="f-bottom"></div>' +
       "</div></div>" +
@@ -60,6 +134,7 @@
       return;
     }
     grid.innerHTML = visible.map(cardHtml).join("");
+    hydrateThumbnails();
   }
 
   if (search) {

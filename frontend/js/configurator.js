@@ -49,6 +49,8 @@ function computeTotal() {
     if (!selection) continue;
     if (slot.slot_type === "image") {
       if (selection.url) total += Number(slot.image_price_delta || 0);
+      const option = slot.options.find((opt) => opt.id === selection.option_id);
+      if (option) total += Number(option.price_delta || 0);
     } else {
       const option = slot.options.find((opt) => opt.id === selection.option_id);
       if (option) total += Number(option.price_delta || 0);
@@ -75,6 +77,9 @@ function applySlotToViewer(slot, selection) {
   if (!option) return;
   if (slot.slot_type === "color") viewer.setColor(slot.material_name, option.value);
   if (slot.slot_type === "finish") viewer.setFinish(slot.material_name, option.value);
+  if (slot.slot_type === "image" && !selection.url) {
+    viewer.setColor(slot.material_name, option.value);
+  }
 }
 
 async function applyAllToViewer() {
@@ -89,6 +94,8 @@ async function applyAllToViewer() {
         } catch (err) {
           toast("Impossible d'afficher une image de la configuration partagée", "error");
         }
+      } else {
+        applySlotToViewer(slot, selection);
       }
     } else {
       applySlotToViewer(slot, selection);
@@ -144,7 +151,33 @@ function slotHtml(slot) {
     body = '<div class="pills">' + pills + "</div>";
   } else {
     const hasImage = Boolean(selection.url);
+    const current = selectedOption(slot);
+    const swatches = slot.options
+      .map((opt) => {
+        const delta = Number(opt.price_delta)
+          ? " (" + deltaTxt(opt.price_delta) + ")"
+          : "";
+        return (
+          '<button type="button" class="swatch' +
+          (current && current.id === opt.id ? " selected" : "") +
+          '" style="--sw:' + esc(opt.value) + '" data-action="color" data-slot-id="' + slot.id +
+          '" data-option-id="' + opt.id + '" title="' + esc(opt.label + delta) +
+          '" aria-label="' + esc(opt.label + delta) + '"></button>'
+        );
+      })
+      .join("");
+    const colorBlock = slot.options.length
+      ? '<div class="swatches">' + swatches + "</div>" +
+        '<div class="control-selected">Couleur : <b>' +
+        (current ? esc(current.label) : "—") +
+        "</b>" +
+        (current && Number(current.price_delta)
+          ? '<span class="delta">(' + deltaTxt(current.price_delta) + ")</span>"
+          : "") +
+        "</div>"
+      : "";
     body =
+      colorBlock +
       '<div class="image-control">' +
       (hasImage
         ? '<div class="image-preview"><img src="' + esc(selection.url) + '" alt="Image personnalisée importée"></div>'
@@ -215,7 +248,11 @@ function renderProductHeader() {
 function initDefaultSelections() {
   for (const slot of slots) {
     if (selections.has(slot.id)) continue;
-    if (slot.slot_type === "color" || slot.slot_type === "finish") {
+    if (
+      slot.slot_type === "color" ||
+      slot.slot_type === "finish" ||
+      (slot.slot_type === "image" && slot.options.length)
+    ) {
       const option = defaultOption(slot);
       if (option) selections.set(slot.id, { option_id: option.id });
     }
@@ -225,23 +262,21 @@ function initDefaultSelections() {
 function applyConfigSelections(entries) {
   if (!Array.isArray(entries)) return;
   for (const entry of entries) {
-    let slot = slots.find(
-      (s) => s.id === entry.slot_id && s.slot_type === entry.slot_type
-    );
+    let slot = slots.find((s) => s.id === entry.slot_id);
     if (!slot) {
-      slot = slots.find(
-        (s) => s.material_name === entry.material_name && s.slot_type === entry.slot_type
-      );
+      slot = slots.find((s) => s.material_name === entry.material_name);
     }
     if (!slot) continue;
-    if (slot.slot_type === "color" || slot.slot_type === "finish") {
+    const current = selections.get(slot.id) || {};
+    if (entry.slot_type === "color" || entry.slot_type === "finish") {
       const option =
         slot.options.find((opt) => opt.value === entry.value) ||
         slot.options.find((opt) => opt.id === entry.option_id) ||
         defaultOption(slot);
-      if (option) selections.set(slot.id, { option_id: option.id });
-    } else if (slot.slot_type === "image" && entry.url) {
+      if (option) selections.set(slot.id, { ...current, option_id: option.id });
+    } else if (entry.slot_type === "image" && entry.url) {
       selections.set(slot.id, {
+        ...current,
         texture_upload_id: entry.texture_upload_id,
         url: entry.url,
       });
@@ -255,9 +290,10 @@ function buildSelectionsPayload() {
     const selection = selections.get(slot.id);
     if (!selection) continue;
     if (slot.slot_type === "image") {
-      if (selection.texture_upload_id) {
-        payload[String(slot.id)] = { texture_upload_id: selection.texture_upload_id };
-      }
+      const entry = {};
+      if (selection.texture_upload_id) entry.texture_upload_id = selection.texture_upload_id;
+      if (selection.option_id != null) entry.option_id = selection.option_id;
+      if (Object.keys(entry).length) payload[String(slot.id)] = entry;
     } else if (selection.option_id != null) {
       payload[String(slot.id)] = { option_id: selection.option_id };
     }
@@ -316,6 +352,17 @@ function selectionSummaryHtml() {
     const selection = selections.get(slot.id);
     if (!selection) continue;
     if (slot.slot_type === "image") {
+      const colorOption = slot.options.find((opt) => opt.id === selection.option_id);
+      if (colorOption) {
+        const delta = Number(colorOption.price_delta)
+          ? '<span class="delta">' + deltaTxt(colorOption.price_delta) + "</span>"
+          : "";
+        chips.push(
+          '<span class="sel-chip"><span class="swatch-dot" style="background:' +
+            esc(colorOption.value) + '"></span><b>' + esc(slot.label) + "</b> " +
+            esc(colorOption.label) + delta + "</span>"
+        );
+      }
       if (selection.url) {
         chips.push(
           '<span class="sel-chip"><b>' + esc(slot.label) + "</b> image personnalisée</span>"
@@ -489,7 +536,12 @@ function bindControls() {
       updateGroup(slot);
       updatePrice();
     } else if (action === "image-remove") {
-      selections.delete(slot.id);
+      const selection = selections.get(slot.id);
+      if (selection) {
+        delete selection.texture_upload_id;
+        delete selection.url;
+        if (selection.option_id == null) selections.delete(slot.id);
+      }
       if (viewer) {
         try {
           await viewer.setImage(slot.material_name, null);
@@ -497,6 +549,7 @@ function bindControls() {
           /* ignore */
         }
       }
+      applySlotToViewer(slot, selections.get(slot.id));
       updateGroup(slot);
       updatePrice();
       toast("Image retirée de la surface", "info");
@@ -526,7 +579,12 @@ function bindControls() {
         formData,
         auth: false,
       });
-      selections.set(slot.id, { texture_upload_id: upload.id, url: upload.url });
+      const current = selections.get(slot.id) || {};
+      selections.set(slot.id, {
+        ...current,
+        texture_upload_id: upload.id,
+        url: upload.url,
+      });
       if (viewer) await viewer.setImage(slot.material_name, upload.url);
       updateGroup(slot);
       updatePrice();

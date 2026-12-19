@@ -10,6 +10,55 @@ from ..security import get_current_user_optional
 router = APIRouter(prefix="/configurations", tags=["configurations"])
 
 
+def _resolve_option(db, slot: dict, raw: dict):
+    option = None
+    option_id = raw.get("option_id")
+    if option_id is not None:
+        try:
+            option_id = int(option_id)
+        except (TypeError, ValueError):
+            option_id = None
+        if option_id is not None:
+            option = db.execute(
+                "SELECT * FROM slot_options WHERE id = ? AND slot_id = ?",
+                (option_id, slot["id"]),
+            ).fetchone()
+            if option is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Option invalide pour la surface « {slot['label']} »",
+                )
+    if option is None:
+        option = db.execute(
+            "SELECT * FROM slot_options WHERE slot_id = ? "
+            "ORDER BY is_default DESC, id ASC LIMIT 1",
+            (slot["id"],),
+        ).fetchone()
+    return dict(option) if option else None
+
+
+def _resolve_upload(db, product: dict, slot: dict, raw: dict):
+    upload_id = raw.get("texture_upload_id")
+    if upload_id is None:
+        return None
+    try:
+        upload_id = int(upload_id)
+    except (TypeError, ValueError):
+        upload_id = None
+    if upload_id is None:
+        return None
+    upload = db.execute(
+        "SELECT * FROM texture_uploads WHERE id = ? AND product_id = ? AND slot_id = ?",
+        (upload_id, product["id"], slot["id"]),
+    ).fetchone()
+    if upload is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Image invalide pour la surface « {slot['label']} »",
+        )
+    return dict(upload)
+
+
 def _normalize_selection(db, product: dict, slots: list[dict], selections: dict) -> tuple[list[dict], float]:
     entries: list[dict] = []
     total = float(product["base_price"])
@@ -18,32 +67,9 @@ def _normalize_selection(db, product: dict, slots: list[dict], selections: dict)
         if not isinstance(raw, dict):
             raw = {}
         if slot["slot_type"] in ("color", "finish"):
-            option = None
-            option_id = raw.get("option_id")
-            if option_id is not None:
-                try:
-                    option_id = int(option_id)
-                except (TypeError, ValueError):
-                    option_id = None
-                if option_id is not None:
-                    option = db.execute(
-                        "SELECT * FROM slot_options WHERE id = ? AND slot_id = ?",
-                        (option_id, slot["id"]),
-                    ).fetchone()
-                    if option is None:
-                        raise HTTPException(
-                            status_code=400,
-                            detail=f"Option invalide pour la surface « {slot['label']} »",
-                        )
-            if option is None:
-                option = db.execute(
-                    "SELECT * FROM slot_options WHERE slot_id = ? "
-                    "ORDER BY is_default DESC, id ASC LIMIT 1",
-                    (slot["id"],),
-                ).fetchone()
+            option = _resolve_option(db, slot, raw)
             if option is None:
                 continue
-            option = dict(option)
             delta = float(option["price_delta"])
             total += delta
             entries.append(
@@ -59,24 +85,23 @@ def _normalize_selection(db, product: dict, slots: list[dict], selections: dict)
                 }
             )
         else:
-            upload = None
-            upload_id = raw.get("texture_upload_id")
-            if upload_id is not None:
-                try:
-                    upload_id = int(upload_id)
-                except (TypeError, ValueError):
-                    upload_id = None
-                if upload_id is not None:
-                    upload = db.execute(
-                        "SELECT * FROM texture_uploads WHERE id = ? AND product_id = ? AND slot_id = ?",
-                        (upload_id, product["id"], slot["id"]),
-                    ).fetchone()
-                    if upload is None:
-                        raise HTTPException(
-                            status_code=400,
-                            detail=f"Image invalide pour la surface « {slot['label']} »",
-                        )
-            upload = dict(upload) if upload else None
+            option = _resolve_option(db, slot, raw)
+            if option is not None:
+                delta = float(option["price_delta"])
+                total += delta
+                entries.append(
+                    {
+                        "slot_id": slot["id"],
+                        "material_name": slot["material_name"],
+                        "slot_label": slot["label"],
+                        "slot_type": "color",
+                        "option_id": option["id"],
+                        "label": option["label"],
+                        "value": option["value"],
+                        "price_delta": delta,
+                    }
+                )
+            upload = _resolve_upload(db, product, slot, raw)
             delta = float(slot["image_price_delta"]) if upload else 0.0
             total += delta
             entries.append(

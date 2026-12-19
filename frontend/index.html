@@ -6,6 +6,14 @@
   <title>Forma3D — Configurateur 3D pour commerçants</title>
   <meta name="description" content="Forma3D permet aux commerçants de proposer leurs produits en 3D personnalisable : couleurs, finitions et images client appliquées en temps réel.">
   <link rel="stylesheet" href="css/style.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
 </head>
 <body data-page="catalog">
   <div id="app-header"></div>
@@ -20,7 +28,7 @@
       </p>
       <div class="hero-actions">
         <a class="btn btn-primary" href="#catalogue">Découvrir le catalogue</a>
-        <a class="btn btn-secondary" href="dashboard.html">Espace commerçant</a>
+        <a class="btn btn-secondary" id="hero-merchant-btn" href="dashboard.html">Espace commerçant</a>
       </div>
     </section>
 

@@ -19,7 +19,7 @@ configuration par lien et d'envoyer une **demande de devis**.
 | Connexion Google | Bouton « Continuer avec Google » (OAuth 2.0 côté serveur) réservé aux comptes **clients** : création automatique du compte ou liaison avec un compte client existant de même e-mail. Un compte commerçant ne peut pas se connecter via Google. |
 | Produits | CRUD côté commerçant, brouillon / publié, prix de base, catégorie, description. Catalogue public avec recherche. |
 | Modèle 3D | Import de fichiers `.glb` (50 Mo max). Les **matériaux nommés** du fichier sont détectés automatiquement par un parseur GLB maison (`backend/app/glb.py`). |
-| Surfaces personnalisables | Pour chaque matériau, le commerçant choisit : **Couleur** (palette + supplément de prix par teinte), **Finition** (mat, satin, brillant, métallique, brossé) ou **Image client** (le visiteur importe son image, appliquée en texture sur la surface, avec supplément éventuel). |
+| Surfaces personnalisables | Pour chaque matériau, le commerçant choisit : **Couleur** (palette + supplément de prix par teinte), **Finition** (mat, satin, brillant, métallique, brossé) ou **Image client** (le visiteur importe son image, appliquée en texture sur la surface, avec supplément éventuel ; des couleurs peuvent aussi être proposées en complément, l'image recouvrant alors la teinte choisie). |
 | Configurateur 3D | Scène Three.js (éclairage studio `RoomEnvironment`, ombres, `OrbitControls`), application live des matériaux, prix recalculé en direct. |
 | Image client | Upload public PNG / JPEG / WebP (5 Mo, 4096 px max, vérification du contenu avec Pillow), aperçu dans le panneau et application immédiate sur le modèle. |
 | Partage | Sauvegarde d'une configuration et génération d'un lien `configurator.html?id=…&share=…` qui restaure la configuration (y compris l'image). |
@@ -163,7 +163,8 @@ surfaces personnalisables.
 4. **Dans Forma3D** (espace commerçant) :
    - créez le produit, importez le `.glb` ;
    - les matériaux détectés s'affichent avec les maillages associés ;
-   - cochez *Rendre personnalisable*, choisissez le type (Couleur / Finition / Image client),
+   - cochez *Rendre personnalisable*, choisissez le type (Couleur / Finition / Image client —
+     avec l'option « Proposer aussi des couleurs » pour cumuler teinte et image),
      définissez les options et leurs suppléments de prix, enregistrez ;
    - publiez le produit : il apparaît dans le catalogue.
 

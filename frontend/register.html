@@ -12,7 +12,7 @@
   <main class="auth-page">
     <div class="auth-card">
       <h1>Créer un compte</h1>
-      <p class="auth-sub">Choisissez votre profil pour commencer avec Forma3D.</p>
+      <p class="auth-sub">Créez votre compte client pour configurer les produits et demander des devis.</p>
 
       <div id="register-error" class="form-error hidden" role="alert"></div>
 
@@ -32,21 +32,6 @@
 
       <form id="register-form" novalidate>
         <div class="field">
-          <span class="field-label">Je suis…</span>
-          <div class="role-choice">
-            <label class="role-option">
-              <input type="radio" name="role" value="customer" checked>
-              <strong>Client</strong>
-              <span>Configurez des produits et demandez des devis.</span>
-            </label>
-            <label class="role-option">
-              <input type="radio" name="role" value="merchant">
-              <strong>Commerçant</strong>
-              <span>Publiez vos produits et gérez vos surfaces 3D.</span>
-            </label>
-          </div>
-        </div>
-        <div class="field">
           <label class="field-label" for="register-nom">Nom ou raison sociale</label>
           <input class="input" id="register-nom" name="nom" type="text" autocomplete="name" placeholder="Atelier Durand" required>
         </div>
@@ -63,6 +48,13 @@
 
       <p class="auth-alt">Déjà inscrit ? <a href="login.html">Se connecter</a></p>
     </div>
+
+    <aside class="auth-card business-card">
+      <span class="badge badge-cat">Commerçants</span>
+      <h2>Vous vendez des produits ?</h2>
+      <p class="auth-sub">L'ouverture d'un espace vendeur se fait sur demande. Contactez-moi pour publier vos produits en 3D personnalisable sur Forma3D.</p>
+      <a class="btn btn-primary btn-block" href="mailto:alainwii4755@gmail.com?subject=Forma3D%20-%20Espace%20commer%C3%A7ant">Me contacter</a>
+    </aside>
   </main>
 
   <script src="js/api.js"></script>
