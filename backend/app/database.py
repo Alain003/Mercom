@@ -60,6 +60,19 @@ CREATE TABLE IF NOT EXISTS texture_uploads (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS preset_images (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    material_name TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    filename TEXT NOT NULL,
+    original_name TEXT NOT NULL DEFAULT '',
+    content_type TEXT NOT NULL DEFAULT 'image/png',
+    size INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS configurations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     share_code TEXT NOT NULL UNIQUE,
@@ -81,15 +94,31 @@ CREATE TABLE IF NOT EXISTS orders (
     message TEXT NOT NULL DEFAULT '',
     unit_price REAL NOT NULL DEFAULT 0,
     total_price REAL NOT NULL DEFAULT 0,
+    preview_filename TEXT,
+    merchant_reply TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'refused', 'completed')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    order_id INTEGER REFERENCES orders(id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    read_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_products_merchant ON products(merchant_id);
 CREATE INDEX IF NOT EXISTS idx_slots_product ON customization_slots(product_id);
 CREATE INDEX IF NOT EXISTS idx_options_slot ON slot_options(slot_id);
+CREATE INDEX IF NOT EXISTS idx_presets_product ON preset_images(product_id, material_name);
 CREATE INDEX IF NOT EXISTS idx_configs_product ON configurations(product_id);
 CREATE INDEX IF NOT EXISTS idx_orders_config ON orders(configuration_id);
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, read_at, created_at);
 """
 
 
@@ -123,10 +152,37 @@ def _migrate_users_google(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_slots_projection(conn: sqlite3.Connection) -> None:
+    columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(customization_slots)").fetchall()
+    }
+    if "image_projection" not in columns:
+        conn.execute(
+            "ALTER TABLE customization_slots "
+            "ADD COLUMN image_projection TEXT NOT NULL DEFAULT 'auto'"
+        )
+
+
+def _migrate_orders_preview(conn: sqlite3.Connection) -> None:
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(orders)").fetchall()}
+    if "preview_filename" not in columns:
+        conn.execute("ALTER TABLE orders ADD COLUMN preview_filename TEXT")
+    if "merchant_reply" not in columns:
+        conn.execute(
+            "ALTER TABLE orders ADD COLUMN merchant_reply TEXT NOT NULL DEFAULT ''"
+        )
+    if "updated_at" not in columns:
+        conn.execute("ALTER TABLE orders ADD COLUMN updated_at TEXT")
+
+
 def init_db() -> None:
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     config.MODELS_DIR.mkdir(parents=True, exist_ok=True)
     config.TEXTURES_DIR.mkdir(parents=True, exist_ok=True)
+    config.PRESETS_DIR.mkdir(parents=True, exist_ok=True)
+    config.PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
     with get_db() as conn:
         conn.executescript(SCHEMA)
         _migrate_users_google(conn)
+        _migrate_slots_projection(conn)
+        _migrate_orders_preview(conn)

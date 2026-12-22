@@ -1,5 +1,6 @@
 (function () {
   const page = document.body.dataset.page;
+  const GOOGLE_NEXT_KEY = "forma3d_google_next";
 
   function showError(node, message) {
     if (!node) return;
@@ -7,13 +8,34 @@
     node.classList.remove("hidden");
   }
 
-  function redirectAfterAuth(user) {
-    const next = window.Layout.safeNextUrl();
+  function redirectAfterAuth(user, nextOverride) {
+    const next =
+      window.Layout.sanitizeNextUrl(nextOverride || "") || window.Layout.safeNextUrl();
     if (next) {
       window.location.href = next;
       return;
     }
     window.location.href = user.role === "merchant" ? "dashboard.html" : "index.html";
+  }
+
+  function rememberGoogleNext() {
+    try {
+      const next = window.Layout.safeNextUrl();
+      if (next) sessionStorage.setItem(GOOGLE_NEXT_KEY, next);
+      else sessionStorage.removeItem(GOOGLE_NEXT_KEY);
+    } catch (err) {
+      /* stockage indisponible */
+    }
+  }
+
+  function takeGoogleNext() {
+    try {
+      const next = sessionStorage.getItem(GOOGLE_NEXT_KEY) || "";
+      sessionStorage.removeItem(GOOGLE_NEXT_KEY);
+      return window.Layout.sanitizeNextUrl(next);
+    } catch (err) {
+      return "";
+    }
   }
 
   const GOOGLE_ERROR_MESSAGES = {
@@ -52,7 +74,7 @@
     try {
       const user = await API.api("/auth/me");
       API.setAuth(token, user);
-      redirectAfterAuth(user);
+      redirectAfterAuth(user, takeGoogleNext());
       return true;
     } catch (err) {
       API.clearAuth();
@@ -65,6 +87,7 @@
     const btn = document.getElementById("google-btn");
     const hint = document.getElementById("google-hint");
     if (!btn) return;
+    btn.addEventListener("click", rememberGoogleNext);
     let enabled = false;
     try {
       const data = await API.api("/auth/providers", { auth: false });

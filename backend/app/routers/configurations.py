@@ -1,4 +1,5 @@
 import json
+import math
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,6 +9,48 @@ from ..schemas import ConfigIn
 from ..security import get_current_user_optional
 
 router = APIRouter(prefix="/configurations", tags=["configurations"])
+
+DEFAULT_IMAGE_TRANSFORM = {
+    "zoom": 1.0,
+    "offset_x": 0.0,
+    "offset_y": 0.0,
+    "rotation": -90.0,
+    "flip_x": False,
+    "flip_y": False,
+}
+
+
+def _as_bool(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "oui", "on", "yes"}
+    return False
+
+
+def _normalize_image_transform(raw) -> dict:
+    source = raw if isinstance(raw, dict) else {}
+
+    def clamp_number(key: str, minimum: float, maximum: float) -> float:
+        default = DEFAULT_IMAGE_TRANSFORM[key]
+        try:
+            value = float(source.get(key, default))
+        except (TypeError, ValueError):
+            return default
+        if not math.isfinite(value):
+            return default
+        return round(min(max(value, minimum), maximum), 4)
+
+    return {
+        "zoom": clamp_number("zoom", 0.5, 6.0),
+        "offset_x": clamp_number("offset_x", -0.5, 0.5),
+        "offset_y": clamp_number("offset_y", -0.5, 0.5),
+        "rotation": clamp_number("rotation", -180.0, 180.0),
+        "flip_x": _as_bool(source.get("flip_x", False)),
+        "flip_y": _as_bool(source.get("flip_y", False)),
+    }
 
 
 def _resolve_option(db, slot: dict, raw: dict):
@@ -59,6 +102,29 @@ def _resolve_upload(db, product: dict, slot: dict, raw: dict):
     return dict(upload)
 
 
+def _resolve_preset(db, product: dict, slot: dict, raw: dict):
+    preset_id = raw.get("preset_image_id")
+    if preset_id is None:
+        return None
+    try:
+        preset_id = int(preset_id)
+    except (TypeError, ValueError):
+        preset_id = None
+    preset = None
+    if preset_id is not None:
+        preset = db.execute(
+            "SELECT * FROM preset_images "
+            "WHERE id = ? AND product_id = ? AND material_name = ? AND is_active = 1",
+            (preset_id, product["id"], slot["material_name"]),
+        ).fetchone()
+    if preset is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Image prédéfinie invalide pour la surface « {slot['label']} »",
+        )
+    return dict(preset)
+
+
 def _normalize_selection(db, product: dict, slots: list[dict], selections: dict) -> tuple[list[dict], float]:
     entries: list[dict] = []
     total = float(product["base_price"])
@@ -85,6 +151,46 @@ def _normalize_selection(db, product: dict, slots: list[dict], selections: dict)
                 }
             )
         else:
+            preset = _resolve_preset(db, product, slot, raw)
+            if preset is not None:
+                delta = float(slot["image_price_delta"])
+                total += delta
+                entries.append(
+                    {
+                        "slot_id": slot["id"],
+                        "material_name": slot["material_name"],
+                        "slot_label": slot["label"],
+                        "slot_type": "image",
+                        "texture_upload_id": None,
+                        "preset_image_id": preset["id"],
+                        "url": f"/api/uploads/presets/{preset['filename']}",
+                        "label": preset["label"] or preset["original_name"],
+                        "image_projection": slot.get("image_projection") or "auto",
+                        "transform": _normalize_image_transform(raw.get("transform")),
+                        "price_delta": delta,
+                    }
+                )
+                continue
+            upload = _resolve_upload(db, product, slot, raw)
+            if upload is not None:
+                delta = float(slot["image_price_delta"])
+                total += delta
+                entries.append(
+                    {
+                        "slot_id": slot["id"],
+                        "material_name": slot["material_name"],
+                        "slot_label": slot["label"],
+                        "slot_type": "image",
+                        "texture_upload_id": upload["id"],
+                        "preset_image_id": None,
+                        "url": f"/api/uploads/textures/{upload['filename']}",
+                        "label": upload["original_name"],
+                        "image_projection": slot.get("image_projection") or "auto",
+                        "transform": _normalize_image_transform(raw.get("transform")),
+                        "price_delta": delta,
+                    }
+                )
+                continue
             option = _resolve_option(db, slot, raw)
             if option is not None:
                 delta = float(option["price_delta"])
@@ -101,19 +207,19 @@ def _normalize_selection(db, product: dict, slots: list[dict], selections: dict)
                         "price_delta": delta,
                     }
                 )
-            upload = _resolve_upload(db, product, slot, raw)
-            delta = float(slot["image_price_delta"]) if upload else 0.0
-            total += delta
+                continue
             entries.append(
                 {
                     "slot_id": slot["id"],
                     "material_name": slot["material_name"],
                     "slot_label": slot["label"],
                     "slot_type": "image",
-                    "texture_upload_id": upload["id"] if upload else None,
-                    "url": f"/api/uploads/textures/{upload['filename']}" if upload else None,
-                    "label": upload["original_name"] if upload else None,
-                    "price_delta": delta,
+                    "texture_upload_id": None,
+                    "preset_image_id": None,
+                    "url": None,
+                    "label": None,
+                    "image_projection": slot.get("image_projection") or "auto",
+                    "price_delta": 0.0,
                 }
             )
     return entries, round(total, 2)
@@ -173,12 +279,15 @@ def create_configuration(payload: ConfigIn, user: dict | None = Depends(get_curr
 
 
 @router.get("/{share_code}")
-def get_configuration(share_code: str):
+def get_configuration(
+    share_code: str, user: dict | None = Depends(get_current_user_optional)
+):
     with get_db() as db:
         row = db.execute(
             "SELECT c.*, p.nom AS product_nom, p.description AS product_description, "
             "p.categorie AS product_categorie, p.base_price AS product_base_price, "
-            "p.glb_filename AS product_glb, u.nom AS merchant_nom "
+            "p.glb_filename AS product_glb, p.is_published AS product_published, "
+            "p.merchant_id AS product_merchant_id, u.nom AS merchant_nom "
             "FROM configurations c JOIN products p ON p.id = c.product_id "
             "JOIN users u ON u.id = p.merchant_id WHERE c.share_code = ?",
             (share_code,),
@@ -186,6 +295,9 @@ def get_configuration(share_code: str):
         if row is None:
             raise HTTPException(status_code=404, detail="Configuration introuvable")
         row = dict(row)
+        is_owner = bool(user and user["id"] == row["product_merchant_id"])
+        if not row["product_published"] and not is_owner:
+            raise HTTPException(status_code=404, detail="Configuration introuvable")
     return {
         "id": row["id"],
         "share_code": row["share_code"],

@@ -85,6 +85,11 @@ def _find_or_create_google_user(userinfo: dict) -> tuple[dict | None, str | None
 
 @router.post("/register", status_code=201)
 def register(payload: RegisterIn):
+    if payload.role == "merchant" and not config.ALLOW_MERCHANT_SELF_REGISTER:
+        raise HTTPException(
+            status_code=403,
+            detail="Les comptes commerçants sont créés sur demande. Contactez l'administrateur.",
+        )
     email = payload.email.strip().lower()
     nom = payload.nom.strip()
     if not nom:

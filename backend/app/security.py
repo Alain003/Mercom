@@ -11,6 +11,7 @@ from . import config
 from .database import get_db
 
 _bearer = HTTPBearer(auto_error=False)
+ORDER_TRACK_PURPOSE = "order-track"
 
 
 def hash_password(password: str) -> str:
@@ -49,6 +50,30 @@ def create_access_token(user: dict) -> str:
         "exp": now + dt.timedelta(minutes=config.JWT_EXPIRE_MINUTES),
     }
     return jwt.encode(payload, config.SECRET_KEY, algorithm=config.JWT_ALGORITHM)
+
+
+def create_order_track_token(order_id: int) -> str:
+    now = dt.datetime.now(dt.timezone.utc)
+    payload = {
+        "purpose": ORDER_TRACK_PURPOSE,
+        "order_id": int(order_id),
+        "iat": now,
+        "exp": now + dt.timedelta(days=config.ORDER_TRACK_EXPIRE_DAYS),
+    }
+    return jwt.encode(payload, config.SECRET_KEY, algorithm=config.JWT_ALGORITHM)
+
+
+def verify_order_track_token(token: str) -> int | None:
+    if not token:
+        return None
+    try:
+        payload = jwt.decode(token, config.SECRET_KEY, algorithms=[config.JWT_ALGORITHM])
+        if payload.get("purpose") != ORDER_TRACK_PURPOSE:
+            return None
+        order_id = int(payload.get("order_id"))
+    except Exception:
+        return None
+    return order_id if order_id > 0 else None
 
 
 def _user_from_token(token: str) -> dict | None:

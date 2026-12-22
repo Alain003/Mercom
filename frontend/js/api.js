@@ -84,4 +84,60 @@ async function api(path, options = {}) {
   return data;
 }
 
-window.API = { api, getToken, getUser, setAuth, clearAuth, ApiError };
+function filenameFromHeader(header, fallback) {
+  if (!header) return fallback;
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (utf8) {
+    try {
+      return decodeURIComponent(utf8[1].trim().replace(/^"|"$/g, ""));
+    } catch (err) {
+      return fallback;
+    }
+  }
+  const basic = /filename="?([^";]+)"?/i.exec(header);
+  return basic ? basic[1].trim() : fallback;
+}
+
+async function download(path, fallbackName = "telechargement") {
+  const headers = {};
+  const token = getToken();
+  if (token) headers.Authorization = "Bearer " + token;
+
+  let response;
+  try {
+    response = await fetch("/api" + path, { headers });
+  } catch (err) {
+    throw new ApiError("Impossible de joindre le serveur", 0);
+  }
+
+  if (!response.ok) {
+    if (response.status === 401 && token) clearAuth();
+    const text = await response.text();
+    let data = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch (err) {
+        data = text;
+      }
+    }
+    throw new ApiError(extractDetail(data) || "Erreur " + response.status, response.status);
+  }
+
+  const blob = await response.blob();
+  const filename = filenameFromHeader(
+    response.headers.get("Content-Disposition"),
+    fallbackName
+  );
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
+}
+
+window.API = { api, download, getToken, getUser, setAuth, clearAuth, ApiError };

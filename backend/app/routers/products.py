@@ -1,13 +1,15 @@
 import re
 import uuid
+from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from .. import config
 from ..database import get_db
 from ..glb import GLBError, list_materials
 from ..schemas import CustomizationIn, ProductIn, ProductUpdate
 from ..security import get_current_user_optional, require_merchant
+from .uploads import validate_image_bytes
 
 router = APIRouter(prefix="/products", tags=["products"])
 
@@ -35,6 +37,31 @@ def _product_base(row: dict) -> dict:
     }
 
 
+def _serialize_preset(row) -> dict:
+    row = dict(row)
+    return {
+        "id": row["id"],
+        "product_id": row["product_id"],
+        "material_name": row["material_name"],
+        "label": row["label"],
+        "url": f"/api/uploads/presets/{row['filename']}",
+        "filename": row["filename"],
+        "content_type": row["content_type"],
+        "size": row["size"],
+        "created_at": row["created_at"],
+    }
+
+
+def _get_presets(db, product_id: int, material_name: str | None = None) -> list[dict]:
+    query = "SELECT * FROM preset_images WHERE product_id = ? AND is_active = 1"
+    params: list = [product_id]
+    if material_name is not None:
+        query += " AND material_name = ?"
+        params.append(material_name)
+    query += " ORDER BY id"
+    return [_serialize_preset(r) for r in db.execute(query, params).fetchall()]
+
+
 def _get_slots(db, product_id: int) -> list[dict]:
     slots = [
         dict(r)
@@ -56,10 +83,14 @@ def _get_slots(db, product_id: int) -> list[dict]:
         opt["price_delta"] = float(opt["price_delta"])
         opt["is_default"] = bool(opt["is_default"])
         by_slot.setdefault(opt["slot_id"], []).append(opt)
+    presets_by_material: dict[str, list[dict]] = {}
+    for preset in _get_presets(db, product_id):
+        presets_by_material.setdefault(preset["material_name"], []).append(preset)
     for slot in slots:
         slot["options"] = by_slot.get(slot["id"], [])
         slot["allow_image"] = bool(slot["allow_image"])
         slot["image_price_delta"] = float(slot["image_price_delta"])
+        slot["preset_images"] = presets_by_material.get(slot["material_name"], [])
     return slots
 
 
@@ -162,6 +193,106 @@ def get_product(product_id: int, user: dict | None = Depends(get_current_user_op
     return data
 
 
+@router.get("/{product_id}/presets")
+def list_product_presets(
+    product_id: int, user: dict | None = Depends(get_current_user_optional)
+):
+    with get_db() as db:
+        row = db.execute(
+            "SELECT id, merchant_id, is_published FROM products WHERE id = ?", (product_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Produit introuvable")
+        is_owner = bool(user and user["id"] == row["merchant_id"])
+        if not row["is_published"] and not is_owner:
+            raise HTTPException(status_code=404, detail="Produit introuvable")
+        presets = _get_presets(db, product_id)
+    return presets
+
+
+@router.post("/{product_id}/presets", status_code=201)
+async def upload_product_preset(
+    product_id: int,
+    material_name: str = Form(...),
+    label: str = Form(""),
+    file: UploadFile = File(...),
+    user: dict = Depends(require_merchant),
+):
+    with get_db() as db:
+        product = _get_owned_product(db, product_id, user["id"])
+    material = material_name.strip()
+    if not material:
+        raise HTTPException(status_code=400, detail="Matériau requis")
+    if not product["glb_filename"]:
+        raise HTTPException(status_code=400, detail="Importez d'abord un modèle .glb")
+    try:
+        materials = {
+            m["name"]
+            for m in list_materials((config.MODELS_DIR / product["glb_filename"]).read_bytes())
+        }
+    except (OSError, GLBError):
+        raise HTTPException(status_code=400, detail="Impossible de lire le modèle 3D importé")
+    if material not in materials:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Le matériau « {material} » n'existe pas dans le modèle",
+        )
+
+    data = await file.read(config.MAX_IMAGE_SIZE + 1)
+    if len(data) > config.MAX_IMAGE_SIZE:
+        raise HTTPException(status_code=413, detail="Image trop volumineuse (5 Mo maximum)")
+    if not data:
+        raise HTTPException(status_code=400, detail="Fichier vide")
+    ext, content_type = validate_image_bytes(data)
+
+    original_name = (file.filename or "image")[:120]
+    explicit_label = label.strip()
+    if explicit_label:
+        text_label = explicit_label
+        if len(text_label) > 80:
+            raise HTTPException(
+                status_code=400, detail="Libellé trop long (80 caractères maximum)"
+            )
+    else:
+        text_label = (Path(original_name).stem.strip() or "Image prédéfinie")[:80]
+
+    filename = f"{uuid.uuid4().hex}.{ext}"
+    config.PRESETS_DIR.mkdir(parents=True, exist_ok=True)
+    path = config.PRESETS_DIR / filename
+    path.write_bytes(data)
+    try:
+        with get_db() as db:
+            cur = db.execute(
+                "INSERT INTO preset_images "
+                "(product_id, material_name, label, filename, original_name, content_type, size) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (product_id, material, text_label, filename, original_name, content_type, len(data)),
+            )
+            row = db.execute(
+                "SELECT * FROM preset_images WHERE id = ?", (cur.lastrowid,)
+            ).fetchone()
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return _serialize_preset(row)
+
+
+@router.delete("/{product_id}/presets/{preset_id}")
+def delete_product_preset(
+    product_id: int, preset_id: int, user: dict = Depends(require_merchant)
+):
+    with get_db() as db:
+        _get_owned_product(db, product_id, user["id"])
+        row = db.execute(
+            "SELECT id FROM preset_images WHERE id = ? AND product_id = ?",
+            (preset_id, product_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Image prédéfinie introuvable")
+        db.execute("UPDATE preset_images SET is_active = 0 WHERE id = ?", (preset_id,))
+    return {"ok": True}
+
+
 @router.patch("/{product_id}")
 def update_product(
     product_id: int, payload: ProductUpdate, user: dict = Depends(require_merchant)
@@ -209,10 +340,35 @@ def delete_product(product_id: int, user: dict = Depends(require_merchant)):
                 "SELECT filename FROM texture_uploads WHERE product_id = ?", (product_id,)
             ).fetchall()
         ]
+        previews = [
+            r["preview_filename"]
+            for r in db.execute(
+                "SELECT o.preview_filename FROM orders o "
+                "JOIN configurations c ON c.id = o.configuration_id "
+                "WHERE c.product_id = ? AND o.preview_filename IS NOT NULL",
+                (product_id,),
+            ).fetchall()
+        ]
+        presets = [
+            r["filename"]
+            for r in db.execute(
+                "SELECT filename FROM preset_images WHERE product_id = ?", (product_id,)
+            ).fetchall()
+        ]
         db.execute("DELETE FROM products WHERE id = ?", (product_id,))
     for name in textures:
         try:
             (config.TEXTURES_DIR / name).unlink(missing_ok=True)
+        except OSError:
+            pass
+    for name in presets:
+        try:
+            (config.PRESETS_DIR / name).unlink(missing_ok=True)
+        except OSError:
+            pass
+    for name in previews:
+        try:
+            (config.PREVIEWS_DIR / name).unlink(missing_ok=True)
         except OSError:
             pass
     if product["glb_filename"]:
@@ -339,8 +495,9 @@ def update_customization(
                 default_value = next(opt.value for opt in options if opt.is_default)
             cur = db.execute(
                 "INSERT INTO customization_slots "
-                "(product_id, material_name, label, slot_type, default_value, allow_image, image_price_delta, position) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "(product_id, material_name, label, slot_type, default_value, allow_image, "
+                "image_price_delta, image_projection, position) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     product_id,
                     slot.material_name,
@@ -349,6 +506,7 @@ def update_customization(
                     default_value,
                     1 if slot.slot_type == "image" else 0,
                     slot.image_price_delta if slot.slot_type == "image" else 0.0,
+                    slot.image_projection if slot.slot_type == "image" else "auto",
                     position,
                 ),
             )

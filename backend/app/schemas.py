@@ -43,6 +43,7 @@ class SlotIn(BaseModel):
     slot_type: Literal["color", "finish", "image"]
     allow_image: bool = False
     image_price_delta: float = Field(default=0, ge=0)
+    image_projection: Literal["auto", "uv", "top", "dome", "front", "side"] = "auto"
     default_value: str | None = None
     position: int = 0
     options: list[OptionIn] = []
@@ -64,7 +65,10 @@ class OrderIn(BaseModel):
     customer_email: str = Field(min_length=3, max_length=120)
     quantity: int = Field(default=1, ge=1, le=1000)
     message: str = Field(default="", max_length=2000)
+    preview_image: str | None = Field(default=None, max_length=2_200_000)
+    website: str = Field(default="", max_length=200)
 
 
 class OrderStatusIn(BaseModel):
-    status: Literal["pending", "accepted", "refused", "completed"]
+    status: Literal["pending", "accepted", "refused", "completed"] | None = None
+    merchant_reply: str | None = Field(default=None, max_length=2000)

@@ -18,28 +18,50 @@
       <button class="btn btn-primary" id="new-product-btn" type="button">+ Nouveau produit</button>
     </div>
 
-    <div class="dash-grid">
-      <aside class="panel dash-sidebar">
-        <div class="panel-head">
-          <h2 class="panel-title">Mes produits</h2>
-        </div>
-        <div id="product-list" class="product-list"></div>
-      </aside>
-      <section id="workspace" class="dash-workspace"></section>
+    <nav class="dash-tabs" role="tablist" aria-label="Sections de l'espace commerçant">
+      <button type="button" class="dash-tab active" id="tab-products" role="tab" aria-selected="true" aria-controls="products-view">Produits</button>
+      <button type="button" class="dash-tab" id="tab-orders" role="tab" aria-selected="false" aria-controls="orders-view">Demandes de devis<span class="dash-tab-badge hidden" id="orders-tab-badge"></span></button>
+    </nav>
+
+    <div id="products-view" role="tabpanel" aria-labelledby="tab-products">
+      <div class="dash-grid">
+        <aside class="panel dash-sidebar">
+          <div class="panel-head">
+            <h2 class="panel-title">Mes produits</h2>
+          </div>
+          <div id="product-list" class="product-list"></div>
+        </aside>
+        <section id="workspace" class="dash-workspace"></section>
+      </div>
     </div>
 
-    <section class="panel orders-panel">
-      <div class="panel-head">
-        <h2 class="panel-title">Demandes de devis reçues</h2>
-        <button class="btn btn-ghost btn-sm" id="refresh-orders-btn" type="button">Actualiser</button>
-      </div>
-      <div id="orders-list"></div>
-    </section>
+    <div id="orders-view" class="hidden" role="tabpanel" aria-labelledby="tab-orders">
+      <section class="panel orders-panel" id="orders-panel">
+        <div class="panel-head">
+          <h2 class="panel-title">Demandes de devis reçues</h2>
+          <button class="btn btn-ghost btn-sm" id="refresh-orders-btn" type="button">Actualiser</button>
+        </div>
+        <div class="orders-toolbar">
+          <input class="input orders-search" id="orders-search" type="search" maxlength="100" placeholder="Rechercher un client, un e-mail, un produit…" aria-label="Rechercher dans les demandes">
+          <select class="input" id="orders-status-filter" aria-label="Filtrer par statut">
+            <option value="">Tous les statuts</option>
+            <option value="pending">En attente</option>
+            <option value="accepted">Acceptée</option>
+            <option value="refused">Refusée</option>
+            <option value="completed">Terminée</option>
+          </select>
+          <button class="btn btn-ghost btn-sm" id="export-orders-btn" type="button">Exporter CSV</button>
+        </div>
+        <div class="orders-count" id="orders-count" aria-live="polite"></div>
+        <div id="orders-list"></div>
+      </section>
+    </div>
   </main>
 
   <div id="modal-root"></div>
 
   <script src="js/api.js"></script>
+  <script src="js/notifications.js"></script>
   <script src="js/layout.js"></script>
   <script src="js/dashboard.js"></script>
 </body>

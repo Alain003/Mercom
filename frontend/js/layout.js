@@ -64,6 +64,8 @@ function renderHeader() {
   let nav = link("index.html", "Catalogue", "catalog");
   if (user && user.role === "merchant") {
     nav += link("dashboard.html", "Espace commerçant", "dashboard");
+  } else if (user && user.role === "customer") {
+    nav += link("mes-demandes.html", "Mes demandes", "my-orders");
   }
 
   const merchantCta = document.getElementById("hero-merchant-btn");
@@ -82,7 +84,14 @@ function renderHeader() {
       ? ""
       : '<a class="btn btn-ghost btn-sm" href="mailto:' + CONTACT_EMAIL +
         "?subject=Forma3D%20-%20Contact%20client\">Contact</a>";
+    const notifications =
+      '<div class="notif" id="notif-root">' +
+      '<button class="notif-toggle" id="notif-toggle" type="button" aria-label="Notifications" aria-expanded="false">' +
+      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>' +
+      '<span class="notif-badge hidden" id="notif-badge">0</span></button>' +
+      '<div class="notif-panel hidden" id="notif-panel"></div></div>';
     account =
+      notifications +
       '<span class="user-chip"><span class="user-name">' + escapeHtml(user.nom) + "</span>" +
       '<span class="role-badge role-' + escapeHtml(user.role) + '">' +
       (isMerchant ? "Commerçant" : "Client") +
@@ -109,12 +118,18 @@ function renderHeader() {
       window.location.href = "index.html";
     });
   }
+
+  if (user && window.Notifications && typeof window.Notifications.mount === "function") {
+    window.Notifications.mount();
+  }
 }
 
 function requireAuth(roles) {
   const user = API.getUser();
   if (!user) {
-    const next = encodeURIComponent(window.location.pathname.split("/").pop() + window.location.search);
+    const next = encodeURIComponent(
+      window.location.pathname.split("/").pop() + window.location.search + window.location.hash
+    );
     window.location.href = "login.html?next=" + next;
     return null;
   }
@@ -125,13 +140,23 @@ function requireAuth(roles) {
   return user;
 }
 
-function safeNextUrl() {
-  const params = new URLSearchParams(window.location.search);
-  const next = params.get("next") || "";
-  if (!next || next.startsWith("//") || next.includes("://") || next.startsWith("javascript:")) {
+function sanitizeNextUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw || raw.length > 512) return "";
+  if (/[\u0000-\u001f\u007f\\]/.test(raw)) return "";
+  if (raw.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(raw)) return "";
+  try {
+    const url = new URL(raw, window.location.href);
+    if (url.origin !== window.location.origin) return "";
+    return raw;
+  } catch (err) {
     return "";
   }
-  return next;
+}
+
+function safeNextUrl() {
+  const params = new URLSearchParams(window.location.search);
+  return sanitizeNextUrl(params.get("next") || "");
 }
 
 if (typeof document !== "undefined") {
@@ -146,5 +171,6 @@ window.Layout = {
   toast,
   renderHeader,
   requireAuth,
+  sanitizeNextUrl,
   safeNextUrl,
 };

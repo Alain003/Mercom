@@ -29,18 +29,33 @@
   const productListEl = document.getElementById("product-list");
   const workspaceEl = document.getElementById("workspace");
   const ordersEl = document.getElementById("orders-list");
+  const ordersSearchEl = document.getElementById("orders-search");
+  const ordersStatusEl = document.getElementById("orders-status-filter");
+  const ordersCountEl = document.getElementById("orders-count");
+  const exportOrdersBtn = document.getElementById("export-orders-btn");
   const modalRoot = document.getElementById("modal-root");
+  const productsViewEl = document.getElementById("products-view");
+  const ordersViewEl = document.getElementById("orders-view");
+  const tabProductsEl = document.getElementById("tab-products");
+  const tabOrdersEl = document.getElementById("tab-orders");
+  const ordersTabBadgeEl = document.getElementById("orders-tab-badge");
+  const newProductBtn = document.getElementById("new-product-btn");
 
   const state = {
     products: [],
     selectedId: null,
     product: null,
     materials: [],
+    presets: [],
+    activeTab: "products",
   };
 
   function checkAuthError(err) {
     if (err && err.status === 401) {
-      window.location.href = "login.html?next=dashboard.html";
+      const next = encodeURIComponent(
+        "dashboard.html" + window.location.search + window.location.hash
+      );
+      window.location.href = "login.html?next=" + next;
       return true;
     }
     return false;
@@ -119,10 +134,23 @@
           materials = [];
         }
       }
+      if (state.selectedId !== id) return;
       state.materials = materials;
+      let presets = [];
+      if (product.has_model) {
+        try {
+          const res = await API.api("/products/" + id + "/presets");
+          presets = Array.isArray(res) ? res : [];
+        } catch (err) {
+          presets = [];
+        }
+      }
+      if (state.selectedId !== id) return;
+      state.presets = presets;
       renderWorkspace();
     } catch (err) {
       if (checkAuthError(err)) return;
+      if (state.selectedId !== id) return;
       state.selectedId = previous;
       renderProductList();
       workspaceEl.innerHTML =
@@ -239,6 +267,52 @@
     );
   }
 
+  function presetsForMaterial(materialName) {
+    return state.presets.filter((p) => p.material_name === materialName);
+  }
+
+  function presetTilesHtml(materialName) {
+    const presets = presetsForMaterial(materialName);
+    if (!presets.length) {
+      return '<div class="muted small preset-empty">Aucune image prédéfinie pour cette surface.</div>';
+    }
+    return presets
+      .map((preset) => {
+        const label = preset.label || "Image";
+        return (
+          '<div class="preset-editor-tile" data-preset-id="' + preset.id + '">' +
+          '<a class="preset-editor-open" href="' + esc(preset.url) +
+          '" target="_blank" rel="noopener" title="Ouvrir l\'image en grand">' +
+          '<img src="' + esc(preset.url) + '" alt="' + esc(label) + '" loading="lazy"></a>' +
+          '<span class="preset-editor-label" title="' + esc(label) + '">' + esc(label) + "</span>" +
+          '<button type="button" class="icon-btn preset-delete-btn" data-preset-id="' + preset.id +
+          '" title="Retirer cette image" aria-label="Retirer cette image">×</button>' +
+          "</div>"
+        );
+      })
+      .join("");
+  }
+
+  function refreshPresetGallery(card) {
+    const grid = card && card.querySelector(".preset-editor-grid");
+    if (!grid) return;
+    grid.innerHTML = presetTilesHtml(card.dataset.material);
+  }
+
+  function presetEditorHtml(materialName) {
+    return (
+      '<div class="preset-editor">' +
+      '<label class="field-label">Images prédéfinies proposées au client</label>' +
+      '<p class="muted small" style="margin:6px 0 8px">Le client verra ces images en galerie sur cette surface et pourra aussi importer la sienne (PNG, JPEG ou WebP — 5 Mo max).</p>' +
+      '<div class="preset-editor-grid">' + presetTilesHtml(materialName) + "</div>" +
+      '<div class="preset-editor-upload">' +
+      '<input type="file" class="preset-file" accept="image/png,image/jpeg,image/webp" aria-label="Fichier image prédéfinie">' +
+      '<input class="input preset-label-input" type="text" maxlength="80" placeholder="Libellé (optionnel)" aria-label="Libellé de l\'image prédéfinie">' +
+      '<button type="button" class="btn btn-secondary btn-sm preset-upload-btn">Ajouter l\'image</button>' +
+      "</div></div>"
+    );
+  }
+
   function customizationPanelHtml() {
     const p = state.product;
     const slots = p.slots || [];
@@ -291,6 +365,8 @@
         }
         const imageDelta =
           slot && slot.slot_type === "image" ? Number(slot.image_price_delta || 0) : 0;
+        const imageProjection =
+          slot && slot.slot_type === "image" ? slot.image_projection || "auto" : "auto";
         const imageOptions = slot && slot.slot_type === "image" ? options : [];
         const imageColorRows = imageOptions
           .map((opt, i) => colorRowHtml(opt, uid, hasDefault ? opt.is_default : i === 0))
@@ -324,11 +400,25 @@
           "</div>" +
           '<div class="type-section type-image' + (slotType === "image" ? "" : " hidden") + '">' +
           '<div class="info-box" style="margin-bottom:10px">Le client pourra importer sa propre image, appliquée en texture sur cette surface. ' +
-          "Le modèle doit avoir des coordonnées UV correctes sur ce matériau.</div>" +
+          "En projection automatique, l'image est plaquée à plat selon l'orientation de la surface ; " +
+          "pour un dessus bombé (souris, objet arrondi), choisissez « Dôme ». Choisissez « UV du modèle » " +
+          "si le matériau possède des UV adaptées à une surface complexe. Les PNG/WebP transparents sont " +
+          "acceptés : le fond reprend la couleur de base de la surface.</div>" +
           '<div class="field" style="margin:0;max-width:260px"><label class="field-label">Supplément image personnalisée (MGA)</label>' +
           '<input class="input image-delta" type="number" min="0" step="0.01" value="' + imageDelta.toFixed(2) + '"></div>' +
+          '<div class="field" style="margin:14px 0 0;max-width:320px"><label class="field-label">Projection de l\'image</label>' +
+          '<select class="input image-projection">' +
+          '<option value="auto"' + (imageProjection === "auto" ? " selected" : "") + ">Automatique (selon la surface)</option>" +
+          '<option value="uv"' + (imageProjection === "uv" ? " selected" : "") + ">UV du modèle</option>" +
+          '<option value="top"' + (imageProjection === "top" ? " selected" : "") + ">Dessus (vue de haut)</option>" +
+          '<option value="dome"' + (imageProjection === "dome" ? " selected" : "") + ">Dôme (dessus bombé)</option>" +
+          '<option value="front"' + (imageProjection === "front" ? " selected" : "") + ">Face avant</option>" +
+          '<option value="side"' + (imageProjection === "side" ? " selected" : "") + ">Côté</option>" +
+          "</select>" +
+          '<p class="muted small" style="margin:6px 0 0">Automatique projette l\'image à plat selon l\'orientation dominante de la surface. « Dôme » suit le dessus bombé et ses côtés ; « UV du modèle » reste recommandé pour les surfaces complexes ou les logos à positionner précisément.</p></div>' +
+          presetEditorHtml(m.name) +
           '<label class="switch" style="margin-top:14px"><input type="checkbox" class="image-color-toggle"' +
-          (imageOptions.length ? " checked" : "") + ">Proposer aussi des couleurs</label>" +
+          (imageOptions.length ? " checked" : "") + ">Proposer aussi des couleurs (le client choisira une couleur OU une image)</label>" +
           '<div class="image-color-body' + (imageOptions.length ? "" : " hidden") + '">' +
           '<div class="options-rows">' + imageColorRows + "</div>" +
           '<button type="button" class="btn btn-ghost btn-sm add-option-btn">+ Ajouter une couleur</button>' +
@@ -433,6 +523,68 @@
         toast(err.message, "error");
         btn.disabled = false;
         if (statusEl) statusEl.textContent = "";
+      }
+      return;
+    }
+
+    if (target.closest(".preset-upload-btn")) {
+      const btn = target.closest(".preset-upload-btn");
+      const card = btn.closest(".editor-card");
+      const fileInput = card.querySelector(".preset-file");
+      const labelInput = card.querySelector(".preset-label-input");
+      const file = fileInput && fileInput.files && fileInput.files[0];
+      if (!file) {
+        toast("Choisissez une image à proposer", "error");
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        toast("Image trop volumineuse (5 Mo maximum)", "error");
+        return;
+      }
+      const formData = new FormData();
+      formData.append("material_name", card.dataset.material);
+      formData.append("label", labelInput ? labelInput.value.trim() : "");
+      formData.append("file", file);
+      const previousLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "Ajout…";
+      try {
+        const created = await API.api("/products/" + state.product.id + "/presets", {
+          method: "POST",
+          formData,
+        });
+        state.presets.push(created);
+        refreshPresetGallery(card);
+        if (fileInput) fileInput.value = "";
+        if (labelInput) labelInput.value = "";
+        toast("Image prédéfinie ajoutée", "success");
+      } catch (err) {
+        if (checkAuthError(err)) return;
+        toast(err.message, "error");
+      }
+      btn.disabled = false;
+      btn.textContent = previousLabel;
+      return;
+    }
+
+    if (target.closest(".preset-delete-btn")) {
+      const btn = target.closest(".preset-delete-btn");
+      const card = btn.closest(".editor-card");
+      const presetId = Number(btn.dataset.presetId);
+      if (!card || !presetId) return;
+      if (!window.confirm("Retirer cette image prédéfinie de la surface ?")) return;
+      btn.disabled = true;
+      try {
+        await API.api("/products/" + state.product.id + "/presets/" + presetId, {
+          method: "DELETE",
+        });
+        state.presets = state.presets.filter((p) => p.id !== presetId);
+        refreshPresetGallery(card);
+        toast("Image prédéfinie retirée", "success");
+      } catch (err) {
+        if (checkAuthError(err)) return;
+        toast(err.message, "error");
+        btn.disabled = false;
       }
       return;
     }
@@ -613,6 +765,7 @@
             slot_type: "image",
             allow_image: true,
             image_price_delta: Number.isFinite(delta) && delta > 0 ? delta : 0,
+            image_projection: card.querySelector(".image-projection").value,
             options,
           });
           continue;
@@ -657,6 +810,41 @@
     }
   });
 
+  /* ---------- Tabs ---------- */
+
+  async function refreshOrdersBadge() {
+    if (!ordersTabBadgeEl) return;
+    try {
+      const data = await API.api("/orders/pending-count");
+      const pending = Number(data && data.pending) || 0;
+      ordersTabBadgeEl.textContent = pending > 99 ? "99+" : String(pending);
+      ordersTabBadgeEl.classList.toggle("hidden", pending === 0);
+    } catch (err) {
+      if (checkAuthError(err)) return;
+      ordersTabBadgeEl.classList.add("hidden");
+    }
+  }
+
+  function setActiveTab(tab, options) {
+    const opts = options || {};
+    const next = tab === "orders" ? "orders" : "products";
+    state.activeTab = next;
+    const isOrders = next === "orders";
+    if (productsViewEl) productsViewEl.classList.toggle("hidden", isOrders);
+    if (ordersViewEl) ordersViewEl.classList.toggle("hidden", !isOrders);
+    if (tabProductsEl) {
+      tabProductsEl.classList.toggle("active", !isOrders);
+      tabProductsEl.setAttribute("aria-selected", String(!isOrders));
+    }
+    if (tabOrdersEl) {
+      tabOrdersEl.classList.toggle("active", isOrders);
+      tabOrdersEl.setAttribute("aria-selected", String(isOrders));
+    }
+    if (newProductBtn) newProductBtn.classList.toggle("hidden", isOrders);
+    if (opts.scroll !== false) window.scrollTo({ top: 0, behavior: "auto" });
+    if (isOrders && opts.load !== false) loadOrders();
+  }
+
   /* ---------- Orders ---------- */
 
   function selectionChipsHtml(selections) {
@@ -696,6 +884,9 @@
   }
 
   function renderOrders(orders) {
+    ordersCountEl.textContent = orders.length
+      ? orders.length + " demande" + (orders.length > 1 ? "s" : "")
+      : "Aucune demande";
     if (!orders.length) {
       ordersEl.innerHTML =
         '<div class="empty-state"><strong>Aucune demande de devis</strong>' +
@@ -711,17 +902,28 @@
               STATUS_LABELS[st] + "</option>"
           )
           .join("");
+        const preview = o.preview_url
+          ? '<a class="order-preview" href="' + esc(o.preview_url) +
+            '" target="_blank" rel="noopener" title="Ouvrir l\'aperçu 3D">' +
+            '<img src="' + esc(o.preview_url) +
+            '" alt="Aperçu 3D de la configuration" loading="lazy"></a>'
+          : "";
+        const updated =
+          o.updated_at && o.updated_at !== o.created_at
+            ? " · Mis à jour " + Layout.formatDate(o.updated_at)
+            : "";
         return (
-          '<article class="order-card" data-order-id="' + o.id + '">' +
+          '<article class="order-card" id="order-' + o.id + '" data-order-id="' + o.id + '">' +
           '<div class="order-head"><div>' +
           '<div class="order-client">' + esc(o.customer_name) +
           ' · <a href="mailto:' + esc(o.customer_email) + '">' + esc(o.customer_email) + "</a></div>" +
           '<div class="order-sub">Demande n°' + o.id + " · " + Layout.formatDate(o.created_at) +
-          " · Produit : <b>" + esc(o.product_nom) + "</b></div>" +
+          updated + " · Produit : <b>" + esc(o.product_nom) + "</b></div>" +
           "</div>" +
           '<span class="badge ' + (STATUS_BADGES[o.status] || "") + '">' +
           (STATUS_LABELS[o.status] || o.status) + "</span></div>" +
           '<div class="order-body"><div>' +
+          preview +
           '<div class="product-meta"><span>Quantité : <b>' + o.quantity + "</b></span><span>·</span>" +
           "<span>Prix unitaire : <b>" + price(o.unit_price) + "</b></span></div>" +
           selectionChipsHtml(o.selections) +
@@ -734,36 +936,85 @@
           statusOptions + "</select>" +
           '<a class="btn btn-ghost btn-sm" href="configurator.html?id=' + o.product_id +
           "&share=" + encodeURIComponent(o.share_code) + '" target="_blank" rel="noopener">Voir la configuration</a>' +
+          "</div></div>" +
+          '<div class="order-actions">' +
+          '<div class="field order-reply-field"><label class="field-label" for="order-reply-' + o.id +
+          '">Réponse au client</label><textarea class="input order-reply-input" id="order-reply-' + o.id +
+          '" maxlength="2000" rows="3" placeholder="Réponse visible par le client…">' +
+          esc(o.merchant_reply || "") + "</textarea></div>" +
+          '<div class="order-action-row">' +
+          '<button class="btn btn-ghost btn-sm order-pdf-btn" type="button" data-order-id="' + o.id +
+          '">Télécharger le PDF</button>' +
+          '<button class="btn btn-primary btn-sm order-save-btn" type="button" data-order-id="' + o.id +
+          '">Mettre à jour</button>' +
           "</div></div></article>"
         );
       })
       .join("");
+    const hash = window.location.hash;
+    if (state.activeTab === "orders" && hash.startsWith("#order-")) {
+      const target = document.getElementById(hash.slice(1));
+      if (target) setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+    }
+  }
+
+  function ordersQueryString() {
+    const params = new URLSearchParams();
+    const status = ordersStatusEl.value;
+    const q = ordersSearchEl.value.trim();
+    if (status) params.set("status", status);
+    if (q) params.set("q", q);
+    return params.toString() ? "?" + params.toString() : "";
   }
 
   async function loadOrders() {
+    refreshOrdersBadge();
     ordersEl.innerHTML =
       '<div class="page-loading"><div class="spinner"></div><span>Chargement des demandes…</span></div>';
+    ordersCountEl.textContent = "Chargement…";
     try {
-      const orders = await API.api("/orders");
+      const orders = await API.api("/orders" + ordersQueryString());
       renderOrders(Array.isArray(orders) ? orders : []);
     } catch (err) {
       if (checkAuthError(err)) return;
+      ordersCountEl.textContent = "";
       ordersEl.innerHTML =
         '<div class="empty-state"><strong>Impossible de charger les demandes</strong>' +
         esc(err.message) + "</div>";
     }
   }
 
-  ordersEl.addEventListener("change", async (event) => {
-    const select = event.target.closest(".order-status-select");
-    if (!select) return;
-    select.disabled = true;
+  ordersEl.addEventListener("click", async (event) => {
+    const pdfBtn = event.target.closest(".order-pdf-btn");
+    if (pdfBtn) {
+      pdfBtn.disabled = true;
+      try {
+        await API.download("/orders/" + pdfBtn.dataset.orderId + "/pdf", "devis.pdf");
+      } catch (err) {
+        if (checkAuthError(err)) return;
+        toast(err.message, "error");
+      } finally {
+        pdfBtn.disabled = false;
+      }
+      return;
+    }
+    const saveBtn = event.target.closest(".order-save-btn");
+    if (!saveBtn) return;
+    const card = saveBtn.closest(".order-card");
+    if (!card) return;
+    const select = card.querySelector(".order-status-select");
+    const reply = card.querySelector(".order-reply-input");
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Enregistrement…";
     try {
-      const updated = await API.api("/orders/" + select.dataset.orderId + "/status", {
+      const updated = await API.api("/orders/" + saveBtn.dataset.orderId + "/status", {
         method: "PATCH",
-        body: { status: select.value },
+        body: {
+          status: select.value,
+          merchant_reply: reply.value.trim(),
+        },
       });
-      toast("Statut mis à jour : " + STATUS_LABELS[updated.status], "success");
+      toast("Demande mise à jour : " + STATUS_LABELS[updated.status], "success");
       await loadOrders();
       try {
         const list = await API.api("/products/mine");
@@ -775,11 +1026,51 @@
     } catch (err) {
       if (checkAuthError(err)) return;
       toast(err.message, "error");
-      select.disabled = false;
+      saveBtn.disabled = false;
+      saveBtn.textContent = "Mettre à jour";
+    }
+  });
+
+  let ordersSearchTimer = null;
+  ordersSearchEl.addEventListener("input", () => {
+    clearTimeout(ordersSearchTimer);
+    ordersSearchTimer = setTimeout(loadOrders, 280);
+  });
+  ordersStatusEl.addEventListener("change", loadOrders);
+
+  exportOrdersBtn.addEventListener("click", async () => {
+    const previous = exportOrdersBtn.textContent;
+    exportOrdersBtn.disabled = true;
+    exportOrdersBtn.textContent = "Export…";
+    try {
+      await API.download(
+        "/orders/export.csv" + ordersQueryString(),
+        "demandes-devis.csv"
+      );
+    } catch (err) {
+      if (checkAuthError(err)) return;
+      toast(err.message, "error");
+    } finally {
+      exportOrdersBtn.disabled = false;
+      exportOrdersBtn.textContent = previous;
     }
   });
 
   document.getElementById("refresh-orders-btn").addEventListener("click", loadOrders);
+
+  tabProductsEl.addEventListener("click", () => setActiveTab("products"));
+  tabOrdersEl.addEventListener("click", () => setActiveTab("orders"));
+
+  window.addEventListener("hashchange", () => {
+    if (!window.location.hash.startsWith("#order-")) return;
+    if (state.activeTab !== "orders") setActiveTab("orders", { scroll: false, load: false });
+    const target = document.getElementById(window.location.hash.slice(1));
+    if (target) {
+      setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "center" }), 0);
+    } else {
+      loadOrders();
+    }
+  });
 
   /* ---------- Product list & modal events ---------- */
 
@@ -845,6 +1136,7 @@
           body: { nom, categorie, base_price, description },
         });
         close();
+        setActiveTab("products");
         toast("Produit créé — importez maintenant votre modèle .glb", "success");
         await loadProducts(created.id);
       } catch (err) {
@@ -857,11 +1149,13 @@
     });
   }
 
-  document.getElementById("new-product-btn").addEventListener("click", openNewProductModal);
+  newProductBtn.addEventListener("click", openNewProductModal);
 
   /* ---------- Boot ---------- */
 
   (async function boot() {
+    const openOrders = window.location.hash.startsWith("#order-");
+    setActiveTab(openOrders ? "orders" : "products", { scroll: false, load: false });
     try {
       await loadProducts();
     } catch (err) {
