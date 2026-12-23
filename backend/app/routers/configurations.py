@@ -4,6 +4,7 @@ import secrets
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from .. import config
 from ..database import get_db
 from ..schemas import ConfigIn
 from ..security import get_current_user_optional
@@ -18,6 +19,17 @@ DEFAULT_IMAGE_TRANSFORM = {
     "flip_x": False,
     "flip_y": False,
 }
+
+IMAGE_BLEND_MODES = (
+    "normal",
+    "multiply",
+    "screen",
+    "overlay",
+    "darken",
+    "lighten",
+    "soft-light",
+    "difference",
+)
 
 
 def _as_bool(value) -> bool:
@@ -125,6 +137,100 @@ def _resolve_preset(db, product: dict, slot: dict, raw: dict):
     return dict(preset)
 
 
+def _normalize_opacity(raw) -> float:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(value):
+        return 1.0
+    return round(min(max(value, 0.0), 1.0), 4)
+
+
+def _normalize_blend(raw) -> str:
+    if not isinstance(raw, str):
+        return "normal"
+    value = raw.strip().lower()
+    return value if value in IMAGE_BLEND_MODES else "normal"
+
+
+def _resolve_image_layer(db, product: dict, slot: dict, raw_layer, index: int) -> dict:
+    if not isinstance(raw_layer, dict):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Calque d'image invalide pour la surface « {slot['label']} »",
+        )
+    preset = None
+    upload = None
+    if raw_layer.get("preset_image_id") is not None:
+        preset = _resolve_preset(db, product, slot, raw_layer)
+    elif raw_layer.get("texture_upload_id") is not None:
+        upload = _resolve_upload(db, product, slot, raw_layer)
+    if preset is None and upload is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Le calque n°{index + 1} doit contenir une image valide "
+                f"pour la surface « {slot['label']} »"
+            ),
+        )
+    if preset is not None:
+        return {
+            "source": "preset",
+            "texture_upload_id": None,
+            "preset_image_id": preset["id"],
+            "url": f"/api/uploads/presets/{preset['filename']}",
+            "label": preset["label"] or preset["original_name"],
+            "transform": _normalize_image_transform(raw_layer.get("transform")),
+            "opacity": _normalize_opacity(raw_layer.get("opacity", 1.0)),
+            "blend": _normalize_blend(raw_layer.get("blend")),
+        }
+    return {
+        "source": "upload",
+        "texture_upload_id": upload["id"],
+        "preset_image_id": None,
+        "url": f"/api/uploads/textures/{upload['filename']}",
+        "label": upload["original_name"],
+        "transform": _normalize_image_transform(raw_layer.get("transform")),
+        "opacity": _normalize_opacity(raw_layer.get("opacity", 1.0)),
+        "blend": _normalize_blend(raw_layer.get("blend")),
+    }
+
+
+def _resolve_image_layers(db, product: dict, slot: dict, raw: dict) -> list[dict]:
+    if "images" in raw and raw.get("images") is not None:
+        raw_layers = raw.get("images")
+        if not isinstance(raw_layers, list):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Liste de calques invalide pour la surface « {slot['label']} »",
+            )
+    else:
+        raw_layers = []
+        if raw.get("preset_image_id") is not None or raw.get("texture_upload_id") is not None:
+            raw_layers = [
+                {
+                    "preset_image_id": raw.get("preset_image_id"),
+                    "texture_upload_id": raw.get("texture_upload_id"),
+                    "transform": raw.get("transform"),
+                    "opacity": raw.get("opacity", 1.0),
+                    "blend": raw.get("blend"),
+                }
+            ]
+    if len(raw_layers) > config.MAX_IMAGE_LAYERS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Maximum {config.MAX_IMAGE_LAYERS} calques d'images par surface "
+                f"pour « {slot['label']} »"
+            ),
+        )
+    return [
+        _resolve_image_layer(db, product, slot, raw_layer, index)
+        for index, raw_layer in enumerate(raw_layers)
+    ]
+
+
 def _normalize_selection(db, product: dict, slots: list[dict], selections: dict) -> tuple[list[dict], float]:
     entries: list[dict] = []
     total = float(product["base_price"])
@@ -151,42 +257,26 @@ def _normalize_selection(db, product: dict, slots: list[dict], selections: dict)
                 }
             )
         else:
-            preset = _resolve_preset(db, product, slot, raw)
-            if preset is not None:
+            layers = _resolve_image_layers(db, product, slot, raw)
+            if layers:
                 delta = float(slot["image_price_delta"])
                 total += delta
+                primary = layers[0]
                 entries.append(
                     {
                         "slot_id": slot["id"],
                         "material_name": slot["material_name"],
                         "slot_label": slot["label"],
                         "slot_type": "image",
-                        "texture_upload_id": None,
-                        "preset_image_id": preset["id"],
-                        "url": f"/api/uploads/presets/{preset['filename']}",
-                        "label": preset["label"] or preset["original_name"],
+                        "texture_upload_id": primary["texture_upload_id"],
+                        "preset_image_id": primary["preset_image_id"],
+                        "url": primary["url"],
+                        "label": primary["label"],
+                        "opacity": primary["opacity"],
+                        "blend": primary.get("blend", "normal"),
+                        "images": layers,
                         "image_projection": slot.get("image_projection") or "auto",
-                        "transform": _normalize_image_transform(raw.get("transform")),
-                        "price_delta": delta,
-                    }
-                )
-                continue
-            upload = _resolve_upload(db, product, slot, raw)
-            if upload is not None:
-                delta = float(slot["image_price_delta"])
-                total += delta
-                entries.append(
-                    {
-                        "slot_id": slot["id"],
-                        "material_name": slot["material_name"],
-                        "slot_label": slot["label"],
-                        "slot_type": "image",
-                        "texture_upload_id": upload["id"],
-                        "preset_image_id": None,
-                        "url": f"/api/uploads/textures/{upload['filename']}",
-                        "label": upload["original_name"],
-                        "image_projection": slot.get("image_projection") or "auto",
-                        "transform": _normalize_image_transform(raw.get("transform")),
+                        "transform": primary["transform"],
                         "price_delta": delta,
                     }
                 )
@@ -218,6 +308,7 @@ def _normalize_selection(db, product: dict, slots: list[dict], selections: dict)
                     "preset_image_id": None,
                     "url": None,
                     "label": None,
+                    "images": [],
                     "image_projection": slot.get("image_projection") or "auto",
                     "price_delta": 0.0,
                 }
@@ -286,6 +377,7 @@ def get_configuration(
         row = db.execute(
             "SELECT c.*, p.nom AS product_nom, p.description AS product_description, "
             "p.categorie AS product_categorie, p.base_price AS product_base_price, "
+            "p.tva_rate AS product_tva_rate, p.stock_quantity AS product_stock_quantity, "
             "p.glb_filename AS product_glb, p.is_published AS product_published, "
             "p.merchant_id AS product_merchant_id, u.nom AS merchant_nom "
             "FROM configurations c JOIN products p ON p.id = c.product_id "
@@ -312,6 +404,15 @@ def get_configuration(
             "description": row["product_description"],
             "categorie": row["product_categorie"],
             "base_price": float(row["product_base_price"]),
+            "tva_rate": float(row["product_tva_rate"] or 0),
+            "stock_quantity": (
+                int(row["product_stock_quantity"])
+                if row["product_stock_quantity"] is not None
+                else None
+            ),
+            "in_stock": (
+                row["product_stock_quantity"] is None or row["product_stock_quantity"] > 0
+            ),
             "merchant_nom": row["merchant_nom"],
             "model_url": (
                 f"/api/models/{row['product_glb']}" if row["product_glb"] else None

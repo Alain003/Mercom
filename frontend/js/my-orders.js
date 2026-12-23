@@ -6,6 +6,24 @@
   const token = (new URLSearchParams(window.location.search).get("token") || "").trim();
   const publicMode = Boolean(token);
   const user = API.getUser();
+  const state = {
+    paymentMode: "simulated",
+    paymentConfigured: true,
+    currency: "MGA",
+  };
+
+  async function loadPaymentConfig() {
+    try {
+      const cfg = await API.api("/payments/config", { auth: false });
+      if (cfg && (cfg.mode === "stripe" || cfg.mode === "simulated")) {
+        state.paymentMode = cfg.mode;
+        state.paymentConfigured = cfg.checkout_available !== false;
+        state.currency = cfg.currency || "MGA";
+      }
+    } catch (err) {
+      /* mode simulé par défaut */
+    }
+  }
 
   const STATUS_LABELS = {
     pending: "En attente",
@@ -79,6 +97,75 @@
     return '<div class="sel-list">' + chips + "</div>";
   }
 
+  function financialBreakdownHtml(o) {
+    const rows = [];
+    rows.push(["Sous-total HT", price(o.subtotal != null ? o.subtotal : o.total_price)]);
+    if (Number(o.discount_amount || 0) > 0) {
+      const label =
+        o.discount_type === "percent"
+          ? "Remise (" + Layout.formatRate(o.discount_value) + " %)"
+          : "Remise";
+      rows.push([label, "− " + price(o.discount_amount)]);
+    }
+    rows.push(["TVA (" + Layout.formatRate(o.tva_rate) + " %)", price(o.tva_amount || 0)]);
+    if (Number(o.deposit_amount || 0) > 0) {
+      rows.push([
+        "Acompte demandé (" + Layout.formatRate(o.deposit_percent) + " %)",
+        price(o.deposit_amount),
+      ]);
+    }
+    if (Number(o.amount_paid || 0) > 0) rows.push(["Montant payé", price(o.amount_paid)]);
+    if (Number(o.amount_due || 0) > 0) rows.push(["Reste à payer", price(o.amount_due)]);
+    const html =
+      '<div class="order-breakdown">' +
+      rows
+        .map(
+          (row) =>
+            '<div class="order-breakdown-row"><span>' + esc(row[0]) + "</span><span>" +
+            esc(row[1]) + "</span></div>"
+        )
+        .join("") +
+      "</div>";
+    let meta = "";
+    if (o.payment_reference) {
+      meta +=
+        '<div class="payment-meta"><span>Référence : <b>' + esc(o.payment_reference) + "</b></span>" +
+        (o.paid_at ? "<span>Payé le " + Layout.formatDate(o.paid_at) + "</span>" : "") +
+        "</div>";
+    }
+    return html + meta;
+  }
+
+  function paymentActionsHtml(o) {
+    const paymentStatus = o.payment_status || "unpaid";
+    if (!["accepted", "completed"].includes(o.status)) return "";
+    if (!["unpaid", "deposit_paid"].includes(paymentStatus)) return "";
+    const due = Number(o.amount_due || 0);
+    if (due <= 0) return "";
+    const hasDeposit = Number(o.deposit_amount || 0) > 0;
+    let kind = "balance";
+    let label = "";
+    if (hasDeposit && paymentStatus === "unpaid") {
+      kind = "deposit";
+      label = "Payer l'acompte (" + price(due) + ")";
+    } else if (hasDeposit) {
+      label = "Payer le solde (" + price(due) + ")";
+    } else {
+      label = "Payer le total (" + price(due) + ")";
+    }
+    const isStripe = state.paymentMode === "stripe";
+    const note = !isStripe
+      ? "Paiement simulé — aucun débit réel ne sera effectué."
+      : state.paymentConfigured
+        ? "Paiement sécurisé par Stripe — vous serez redirigé vers la page de paiement."
+        : "Paiement Stripe non configuré côté serveur.";
+    return (
+      '<button class="btn btn-primary btn-sm pay-order-btn" type="button" data-order-id="' + o.id +
+      '" data-payment-kind="' + kind + '" data-payment-amount="' + due + '">' + esc(label) + "</button>" +
+      '<p class="simulated-payment-note">' + esc(note) + "</p>"
+    );
+  }
+
   function renderOrder(o) {
     const preview = o.preview_url
       ? '<a class="order-preview" href="' + esc(o.preview_url) +
@@ -107,6 +194,7 @@
     const message = o.message
       ? '<div class="order-message">' + esc(o.message) + "</div>"
       : "";
+    const paymentActions = paymentActionsHtml(o);
     return (
       '<article class="order-card client-order-card" id="order-' + o.id + '" data-order-id="' + o.id + '">' +
       '<div class="order-head"><div>' +
@@ -114,20 +202,24 @@
       '<div class="order-sub">Envoyée le ' + Layout.formatDate(o.created_at) + updated +
       (o.merchant_nom ? " · Commerçant : <b>" + esc(o.merchant_nom) + "</b>" : "") +
       "</div></div>" +
+      '<div class="order-badges">' +
       '<span class="badge ' + (STATUS_BADGES[o.status] || "") + '">' +
-      (STATUS_LABELS[o.status] || o.status) + "</span></div>" +
+      (STATUS_LABELS[o.status] || o.status) + "</span>" +
+      '<span class="badge ' + (Layout.PAYMENT_STATUS_BADGES[o.payment_status] || "") + '">' +
+      esc(Layout.paymentStatusLabel(o.payment_status)) + "</span></div></div>" +
       '<div class="order-body"><div>' +
       preview +
       '<div class="product-meta"><span>Quantité : <b>' + o.quantity + "</b></span><span>·</span>" +
-      "<span>Prix unitaire : <b>" + price(o.unit_price) + "</b></span></div>" +
+      "<span>Prix unitaire HT : <b>" + price(o.unit_price) + "</b></span></div>" +
       selectionChipsHtml(o.selections) +
       message +
       "</div>" +
       '<div class="order-side">' +
-      '<div class="order-total">' + price(o.total_price) + "<small>Total estimé</small></div>" +
+      '<div class="order-total">' + price(o.total_price) + "<small>Total TTC</small></div>" +
+      financialBreakdownHtml(o) +
       "</div></div>" +
       reply +
-      '<div class="client-order-actions">' + pdfAction + configAction + "</div>" +
+      '<div class="client-order-actions">' + paymentActions + pdfAction + configAction + "</div>" +
       "</article>"
     );
   }
@@ -181,6 +273,68 @@
   }
 
   content.addEventListener("click", async (event) => {
+    const payBtn = event.target.closest(".pay-order-btn");
+    if (payBtn) {
+      const orderId = payBtn.dataset.orderId;
+      const kind = payBtn.dataset.paymentKind;
+      const amount = Number(payBtn.dataset.paymentAmount || 0);
+      const kindLabel = kind === "deposit" ? "l'acompte" : "le solde";
+      const isStripe = state.paymentMode === "stripe";
+      const ok = window.confirm(
+        isStripe
+          ? "Vous allez être redirigé vers Stripe pour payer " + kindLabel + " : " +
+            price(amount) + ".\n\nConfirmer ?"
+          : "Paiement simulé — aucun débit réel ne sera effectué.\n\nConfirmer le paiement de " +
+            kindLabel + " : " + price(amount) + " ?"
+      );
+      if (!ok) return;
+      const previous = payBtn.textContent;
+      payBtn.disabled = true;
+      payBtn.textContent = isStripe ? "Redirection vers Stripe…" : "Paiement en cours…";
+      try {
+        const result = publicMode
+          ? await API.api("/orders/track/" + encodeURIComponent(token) + "/pay", {
+              method: "POST",
+              auth: false,
+              body: { kind },
+            })
+          : await API.api("/orders/" + orderId + "/pay", {
+              method: "POST",
+              body: { kind },
+            });
+        if (result.payment && result.payment.checkout_url) {
+          window.location.href = result.payment.checkout_url;
+          return;
+        }
+        if (isStripe) {
+          toast("Réponse de paiement Stripe incomplète.", "error");
+          payBtn.disabled = false;
+          payBtn.textContent = previous;
+          return;
+        }
+        const reference =
+          (result.payment && result.payment.reference) || result.payment_reference || "";
+        toast(
+          "Paiement simulé enregistré" + (reference ? " (" + reference + ")" : ""),
+          "success"
+        );
+        if (publicMode) await loadTracked();
+        else await loadMine();
+      } catch (err) {
+        if (err.status === 401 && !publicMode) {
+          API.clearAuth();
+          window.location.href = loginUrl();
+          return;
+        }
+        toast(
+          err.message || (isStripe ? "Échec du paiement Stripe" : "Échec du paiement simulé"),
+          "error"
+        );
+        payBtn.disabled = false;
+        payBtn.textContent = previous;
+      }
+      return;
+    }
     const btn = event.target.closest(".client-pdf-btn");
     if (!btn) return;
     const previous = btn.textContent;
@@ -204,11 +358,37 @@
     }
   });
 
+  function handlePaymentReturn() {
+    const params = new URLSearchParams(window.location.search);
+    const payment = params.get("payment");
+    if (!payment) return;
+    if (payment === "success") {
+      toast(
+        "Paiement confirmé. La commande sera mise à jour dès la validation par Stripe.",
+        "success"
+      );
+      setTimeout(() => {
+        if (publicMode) loadTracked();
+        else loadMine();
+      }, 2000);
+    } else if (payment === "cancel") {
+      toast("Paiement annulé.", "info");
+    }
+    params.delete("payment");
+    params.delete("session_id");
+    const query = params.toString();
+    window.history.replaceState(
+      {},
+      "",
+      window.location.pathname + (query ? "?" + query : "") + window.location.hash
+    );
+  }
+
   window.addEventListener("hashchange", scrollToOrderHash);
 
-  if (publicMode) {
-    loadTracked();
-  } else {
-    loadMine();
-  }
+  loadPaymentConfig().then(() => {
+    handlePaymentReturn();
+    if (publicMode) loadTracked();
+    else loadMine();
+  });
 })();

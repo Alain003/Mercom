@@ -2,14 +2,22 @@ import asyncio
 import logging
 import re
 import time
+import uuid
 from pathlib import Path
 
-from . import config
+from . import config, redis_client
 from .database import get_db
+from .pdf_archive import PDF_NAME_RE, prune_pdf_archives
 
 logger = logging.getLogger(__name__)
 PREVIEW_NAME_RE = re.compile(r"^[0-9a-f]{32}\.webp$")
 IMAGE_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp)$")
+_RELEASE_LOCK_SCRIPT = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
 
 
 def _purge_orphan_files(
@@ -79,11 +87,78 @@ def purge_orphan_uploads(
     return removed
 
 
+def purge_orphan_pdfs(
+    grace_seconds: int | None = None, now: float | None = None
+) -> int:
+    if not config.PDFS_DIR.is_dir():
+        return 0
+    with get_db() as db:
+        referenced = {
+            row["filename"]
+            for row in db.execute("SELECT filename FROM order_pdf_archives").fetchall()
+        }
+    grace = config.PREVIEW_ORPHAN_GRACE_SECONDS if grace_seconds is None else grace_seconds
+    current = time.time() if now is None else now
+    return _purge_orphan_files(
+        config.PDFS_DIR, PDF_NAME_RE, referenced, grace, current
+    )
+
+
+def _lock_key() -> str:
+    return f"{config.REDIS_KEY_PREFIX}maintenance:lock"
+
+
+def acquire_maintenance_lock() -> str | None:
+    if not redis_client.is_configured():
+        return ""
+    token = uuid.uuid4().hex
+    try:
+        client = redis_client.get_client()
+        if client is None:
+            return ""
+        ttl = max(1, int(config.MAINTENANCE_LOCK_TTL_SECONDS))
+        acquired = client.set(_lock_key(), token, nx=True, ex=ttl)
+        return token if acquired else None
+    except Exception as exc:
+        logger.warning(
+            "Verrou de maintenance Redis indisponible (%s), poursuite sans verrou",
+            type(exc).__name__,
+        )
+        return ""
+
+
+def release_maintenance_lock(token: str) -> None:
+    if not token or not redis_client.is_configured():
+        return
+    try:
+        client = redis_client.get_client()
+        if client is not None:
+            client.eval(_RELEASE_LOCK_SCRIPT, 1, _lock_key(), token)
+    except Exception as exc:
+        logger.warning(
+            "Libération du verrou de maintenance impossible (%s)",
+            type(exc).__name__,
+        )
+
+
+def run_maintenance_once() -> None:
+    purge_orphan_previews()
+    purge_orphan_uploads()
+    purge_orphan_pdfs()
+    prune_pdf_archives()
+
+
 async def maintenance_loop() -> None:
     while True:
         try:
-            await asyncio.to_thread(purge_orphan_previews)
-            await asyncio.to_thread(purge_orphan_uploads)
+            token = acquire_maintenance_lock()
+            if token is not None:
+                try:
+                    await asyncio.to_thread(run_maintenance_once)
+                finally:
+                    await asyncio.to_thread(release_maintenance_lock, token)
+        except asyncio.CancelledError:
+            raise
         except Exception:
             logger.exception("Échec de la purge des fichiers orphelins")
         await asyncio.sleep(max(60, config.MAINTENANCE_INTERVAL_SECONDS))

@@ -24,6 +24,29 @@ function formatDelta(value) {
   return "+" + formatPrice(num);
 }
 
+const PAYMENT_STATUS_LABELS = {
+  unpaid: "Non payé",
+  deposit_paid: "Acompte réglé",
+  paid: "Payé",
+  refunded: "Remboursé",
+};
+
+const PAYMENT_STATUS_BADGES = {
+  unpaid: "badge-payment-unpaid",
+  deposit_paid: "badge-payment-deposit",
+  paid: "badge-payment-paid",
+  refunded: "badge-payment-refunded",
+};
+
+function paymentStatusLabel(status) {
+  return PAYMENT_STATUS_LABELS[status] || status || "Non payé";
+}
+
+function formatRate(value) {
+  const num = Number(value || 0);
+  return Number.isInteger(num) ? String(num) : String(Math.round(num * 100) / 100);
+}
+
 function formatDate(value) {
   if (!value) return "";
   const iso = String(value).includes("T") ? value : String(value).replace(" ", "T") + "Z";
@@ -92,6 +115,7 @@ function renderHeader() {
       '<div class="notif-panel hidden" id="notif-panel"></div></div>';
     account =
       notifications +
+      '<a class="btn btn-ghost btn-sm" href="compte.html">Mon compte</a>' +
       '<span class="user-chip"><span class="user-name">' + escapeHtml(user.nom) + "</span>" +
       '<span class="role-badge role-' + escapeHtml(user.role) + '">' +
       (isMerchant ? "Commerçant" : "Client") +
@@ -113,7 +137,13 @@ function renderHeader() {
 
   const logout = document.getElementById("logout-btn");
   if (logout) {
-    logout.addEventListener("click", () => {
+    logout.addEventListener("click", async () => {
+      logout.disabled = true;
+      try {
+        await API.api("/auth/logout", { method: "POST", auth: false });
+      } catch (err) {
+        /* la session locale est tout de même effacée */
+      }
       API.clearAuth();
       window.location.href = "index.html";
     });
@@ -168,6 +198,10 @@ window.Layout = {
   formatPrice,
   formatDelta,
   formatDate,
+  formatRate,
+  PAYMENT_STATUS_LABELS,
+  PAYMENT_STATUS_BADGES,
+  paymentStatusLabel,
   toast,
   renderHeader,
   requireAuth,

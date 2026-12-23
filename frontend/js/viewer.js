@@ -1,11 +1,17 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import {
+  canvasBlendOperation,
+  normalizeBlendMode,
+} from "./blend-modes.js";
 import {
   DEFAULT_IMAGE_TRANSFORM,
   domeUvPoint,
   imageAspectOf,
+  imageContainSize,
   imageFitZoom,
   imageTextureMatrix,
   normalizeImageTransform,
@@ -28,6 +34,9 @@ export class ProductViewer {
     this.imageCache = new Map();
     this.imageTextures = new Map();
     this.imageLayouts = new Map();
+    this.imageCompositions = new Map();
+    this.imageLoadTokens = new Map();
+    this.compositionSize = 1024;
     this.originalUv = new WeakMap();
     this.geometryOwners = new WeakMap();
     this.projectedGeometries = new Set();
@@ -38,12 +47,19 @@ export class ProductViewer {
     this.disposed = false;
     this.loadToken = 0;
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      alpha: true,
-      preserveDrawingBuffer: true,
-      powerPreference: "high-performance",
-    });
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        preserveDrawingBuffer: true,
+        powerPreference: "high-performance",
+      });
+    } catch (err) {
+      const detail = err && err.message ? " (" + err.message + ")" : "";
+      throw new Error("WebGL n'est pas disponible sur cet appareil" + detail);
+    }
+    this.renderer = renderer;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping =
@@ -279,6 +295,8 @@ export class ProductViewer {
     for (const texture of this.imageTextures.values()) texture.dispose();
     this.imageTextures.clear();
     this.imageLayouts.clear();
+    this.imageCompositions.clear();
+    this.imageLoadTokens.clear();
     this.imageCache.clear();
     this.originalUv = new WeakMap();
     this.geometryOwners = new WeakMap();
@@ -296,6 +314,7 @@ export class ProductViewer {
     for (const texture of this.imageTextures.values()) texture.dispose();
     this.imageTextures.clear();
     this.imageLayouts.clear();
+    this.imageCompositions.clear();
     for (const [material, base] of this.baseState.entries()) {
       if (base.color && material.color) material.color.copy(base.color);
       if (base.emissive && material.emissive) material.emissive.copy(base.emissive);
@@ -331,33 +350,71 @@ export class ProductViewer {
   }
 
   async setImage(name, url, projection = "auto", transform = null) {
+    const layers = url
+      ? [{ url, transform: normalizeImageTransform(transform), opacity: 1 }]
+      : [];
+    return this.setImageLayers(name, layers, projection);
+  }
+
+  async setImageLayers(name, layers = [], projection = "auto") {
     const list = this.materialsByName.get(name);
     if (!list) return;
-    if (!url) {
+    const normalizedLayers = (Array.isArray(layers) ? layers : [])
+      .map((layer) => {
+        if (!layer || typeof layer !== "object" || !layer.url) return null;
+        const opacity = Number(layer.opacity);
+        return {
+          url: layer.url,
+          transform: normalizeImageTransform(layer.transform),
+          opacity: Number.isFinite(opacity) ? Math.min(Math.max(opacity, 0), 1) : 1,
+          blend: normalizeBlendMode(layer.blend),
+        };
+      })
+      .filter(Boolean);
+
+    const token = (this.imageLoadTokens.get(name) || 0) + 1;
+    this.imageLoadTokens.set(name, token);
+
+    if (!normalizedLayers.length) {
       this._disposeSlotTexture(name);
-      for (const material of list) {
-        const base = this.baseState.get(material);
-        material.map = base ? base.map : null;
-        if (base && base.color && material.color) material.color.copy(base.color);
-        material.roughness = base ? base.roughness : 0.5;
-        material.metalness = base ? base.metalness : 0.0;
-        material.envMapIntensity = base ? base.envMapIntensity : 1;
-        material.needsUpdate = true;
-      }
-      for (const mesh of this.meshesByName.get(name) || []) {
-        if (this.geometryOwners.get(mesh.geometry) === name) {
-          this._restoreGeometryUv(mesh.geometry);
-        }
-      }
-      this.imageLayouts.delete(name);
+      this._restoreBaseMaterial(name, list);
       return;
     }
-    const image = await this._loadImage(url);
+
+    const images = await Promise.all(
+      normalizedLayers.map((layer) => this._loadImage(layer.url))
+    );
+    if (this.imageLoadTokens.get(name) !== token) return;
+
     const base = list[0] ? this.baseState.get(list[0]) : null;
     const backgroundColor =
       base && base.color ? "#" + base.color.getHexString(THREE.SRGBColorSpace) : "#ffffff";
-    const texture = this._createImageTexture(image, backgroundColor);
+
     this._disposeSlotTexture(name);
+    this._applyProjection(name, projection);
+    const layout = this.imageLayouts.get(name) || {
+      uSize: 1,
+      vSize: 1,
+      centerU: 0.5,
+      centerV: 0.5,
+      aspect: 1,
+    };
+    const entries = normalizedLayers.map((layer, index) => ({
+      url: layer.url,
+      image: images[index],
+      aspect: imageAspectOf(images[index]),
+      transform: layer.transform,
+      opacity: layer.opacity,
+      blend: layer.blend,
+    }));
+    const canvas = this._composeImageLayers(entries, layout, backgroundColor);
+    const texture = this._createCanvasTexture(canvas);
+    this.imageCompositions.set(name, {
+      canvas,
+      entries,
+      layout,
+      backgroundColor,
+    });
     this.imageTextures.set(name, texture);
     for (const material of list) {
       material.map = texture;
@@ -367,11 +424,13 @@ export class ProductViewer {
       material.envMapIntensity = 0.55;
       material.needsUpdate = true;
     }
-    this._applyProjection(name, projection);
-    this.setImageTransform(name, transform);
   }
 
   setImageTransform(name, transform) {
+    if (this.imageCompositions.has(name)) {
+      this.setImageLayerTransform(name, 0, transform);
+      return;
+    }
     const texture = this.imageTextures.get(name);
     const layout = this.imageLayouts.get(name);
     if (!texture || !layout) return;
@@ -381,22 +440,163 @@ export class ProductViewer {
     texture.needsUpdate = true;
   }
 
+  setImageLayerTransform(name, index, transform) {
+    const composition = this.imageCompositions.get(name);
+    if (!composition || !composition.entries[index]) return;
+    composition.entries[index].transform = normalizeImageTransform(transform);
+    this._redrawComposition(name);
+  }
+
+  setImageLayerOpacity(name, index, opacity) {
+    const composition = this.imageCompositions.get(name);
+    if (!composition || !composition.entries[index]) return;
+    const value = Number(opacity);
+    composition.entries[index].opacity = Number.isFinite(value)
+      ? Math.min(Math.max(value, 0), 1)
+      : 1;
+    this._redrawComposition(name);
+  }
+
+  setImageLayerBlend(name, index, blend) {
+    const composition = this.imageCompositions.get(name);
+    if (!composition || !composition.entries[index]) return;
+    composition.entries[index].blend = normalizeBlendMode(blend);
+    this._redrawComposition(name);
+  }
+
+  async exportGLB(options = {}) {
+    if (!this.modelRoot) {
+      throw new Error("Aucun modèle 3D disponible pour l'export");
+    }
+    const exporter = new GLTFExporter();
+    const binary = options.binary !== false;
+    const result = await exporter.parseAsync(this.modelRoot, {
+      binary,
+      onlyVisible: false,
+      embedImages: true,
+    });
+    if (result instanceof Blob) return result;
+    return new Blob([result], {
+      type: binary ? "model/gltf-binary" : "model/gltf+json",
+    });
+  }
+
   getSurfaceAspect(name) {
     const layout = this.imageLayouts.get(name);
     return layout ? layout.aspect : null;
   }
 
-  getFitTransform(name, mode = "contain", rotation = DEFAULT_IMAGE_TRANSFORM.rotation) {
+  getFitTransform(
+    name,
+    mode = "contain",
+    rotation = DEFAULT_IMAGE_TRANSFORM.rotation,
+    layerIndex = 0
+  ) {
     const layout = this.imageLayouts.get(name);
-    const texture = this.imageTextures.get(name);
-    if (!layout || !texture) return { ...DEFAULT_IMAGE_TRANSFORM, rotation };
-    const zoom = imageFitZoom(layout, imageAspectOf(texture.image), mode, rotation);
+    if (!layout) {
+      return normalizeImageTransform({ ...DEFAULT_IMAGE_TRANSFORM, rotation });
+    }
+    let aspect = null;
+    const composition = this.imageCompositions.get(name);
+    if (composition && composition.entries.length) {
+      const safeIndex = Math.min(
+        Math.max(Number(layerIndex) || 0, 0),
+        composition.entries.length - 1
+      );
+      aspect = composition.entries[safeIndex].aspect;
+    }
+    if (aspect == null) {
+      const texture = this.imageTextures.get(name);
+      if (texture) aspect = imageAspectOf(texture.image);
+    }
+    if (aspect == null) {
+      return normalizeImageTransform({ ...DEFAULT_IMAGE_TRANSFORM, rotation });
+    }
+    const zoom = imageFitZoom(layout, aspect, mode, rotation);
     return normalizeImageTransform({ ...DEFAULT_IMAGE_TRANSFORM, zoom, rotation });
+  }
+
+  _restoreBaseMaterial(name, list) {
+    for (const material of list) {
+      const base = this.baseState.get(material);
+      material.map = base ? base.map : null;
+      if (base && base.color && material.color) material.color.copy(base.color);
+      material.roughness = base ? base.roughness : 0.5;
+      material.metalness = base ? base.metalness : 0.0;
+      material.envMapIntensity = base ? base.envMapIntensity : 1;
+      material.needsUpdate = true;
+    }
+    for (const mesh of this.meshesByName.get(name) || []) {
+      if (this.geometryOwners.get(mesh.geometry) === name) {
+        this._restoreGeometryUv(mesh.geometry);
+      }
+    }
+    this.imageLayouts.delete(name);
+  }
+
+  _composeImageLayers(entries, layout, backgroundColor, targetCanvas = null) {
+    const size = this.compositionSize || 1024;
+    const canvas = targetCanvas || document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Contexte 2D indisponible pour composer les calques");
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.globalAlpha = 1;
+    context.fillStyle = backgroundColor || "#ffffff";
+    context.fillRect(0, 0, size, size);
+
+    const uSize = Number(layout.uSize) || 1;
+    const vSize = Number(layout.vSize) || 1;
+    const centerU = Number.isFinite(Number(layout.centerU)) ? Number(layout.centerU) : 0.5;
+    const centerV = Number.isFinite(Number(layout.centerV)) ? Number(layout.centerV) : 0.5;
+
+    for (const entry of entries) {
+      const image = entry.image;
+      if (!image) continue;
+      const width = Number(image.naturalWidth || image.width) || 1;
+      const height = Number(image.naturalHeight || image.height) || 1;
+      const contain = imageContainSize(layout, imageAspectOf(image));
+      const transform = normalizeImageTransform(entry.transform);
+      const a = contain.u * transform.zoom * (transform.flip_x ? -1 : 1);
+      const b = contain.v * transform.zoom * (transform.flip_y ? -1 : 1);
+      if (!a || !b) continue;
+      const qcU = centerU - transform.offset_x * uSize;
+      const qcV = centerV - transform.offset_y * vSize;
+      const theta = (transform.rotation * Math.PI) / 180;
+      const cos = Math.cos(theta);
+      const sin = Math.sin(theta);
+      const m11 = ((a * size) / width) * cos;
+      const m21 = ((-b * size) / height) * sin;
+      const m12 = ((-a * size) / width) * sin;
+      const m22 = ((b * size) / height) * cos;
+      context.save();
+      context.globalAlpha = entry.opacity;
+      context.globalCompositeOperation = canvasBlendOperation(entry.blend);
+      context.setTransform(m11, m12, m21, m22, qcU * size, (1 - qcV) * size);
+      context.drawImage(image, -width / 2, -height / 2, width, height);
+      context.restore();
+    }
+    return canvas;
+  }
+
+  _redrawComposition(name) {
+    const composition = this.imageCompositions.get(name);
+    if (!composition) return;
+    this._composeImageLayers(
+      composition.entries,
+      composition.layout,
+      composition.backgroundColor,
+      composition.canvas
+    );
+    const texture = this.imageTextures.get(name);
+    if (texture) texture.needsUpdate = true;
   }
 
   _disposeSlotTexture(name) {
     const texture = this.imageTextures.get(name);
     this.imageLayouts.delete(name);
+    this.imageCompositions.delete(name);
     if (!texture) return;
     texture.dispose();
     this.imageTextures.delete(name);
@@ -669,9 +869,8 @@ export class ProductViewer {
     });
   }
 
-  _createImageTexture(image, backgroundColor = null) {
-    const source = backgroundColor ? this._flattenImage(image, backgroundColor) : image;
-    const texture = new THREE.Texture(source);
+  _createCanvasTexture(canvas) {
+    const texture = new THREE.Texture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
     texture.wrapS = THREE.ClampToEdgeWrapping;
@@ -679,20 +878,6 @@ export class ProductViewer {
     texture.matrixAutoUpdate = false;
     texture.needsUpdate = true;
     return texture;
-  }
-
-  _flattenImage(image, backgroundColor) {
-    const width = Number(image.naturalWidth || image.width) || 1;
-    const height = Number(image.naturalHeight || image.height) || 1;
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext("2d");
-    if (!context) return image;
-    context.fillStyle = backgroundColor;
-    context.fillRect(0, 0, width, height);
-    context.drawImage(image, 0, 0, width, height);
-    return canvas;
   }
 
   dispose() {

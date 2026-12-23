@@ -29,6 +29,10 @@ def _product_base(row: dict) -> dict:
         "description": row["description"],
         "categorie": row["categorie"],
         "base_price": float(row["base_price"]),
+        "tva_rate": float(row.get("tva_rate") or 0),
+        "stock_quantity": (
+            int(row["stock_quantity"]) if row.get("stock_quantity") is not None else None
+        ),
         "is_published": bool(row["is_published"]),
         "has_model": bool(row["glb_filename"]),
         "model_url": f"/api/models/{row['glb_filename']}" if row["glb_filename"] else None,
@@ -162,14 +166,17 @@ def create_product(payload: ProductIn, user: dict = Depends(require_merchant)):
         raise HTTPException(status_code=400, detail="Le nom du produit est requis")
     with get_db() as db:
         cur = db.execute(
-            "INSERT INTO products (merchant_id, nom, description, categorie, base_price) "
-            "VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO products "
+            "(merchant_id, nom, description, categorie, base_price, tva_rate, stock_quantity) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 user["id"],
                 nom,
                 payload.description.strip(),
                 payload.categorie.strip(),
                 payload.base_price,
+                payload.tva_rate,
+                payload.stock_quantity,
             ),
         )
         row = db.execute(PRODUCT_SELECT + "WHERE p.id = ?", (cur.lastrowid,)).fetchone()
@@ -237,6 +244,19 @@ async def upload_product_preset(
             status_code=400,
             detail=f"Le matériau « {material} » n'existe pas dans le modèle",
         )
+    with get_db() as db:
+        slot = db.execute(
+            "SELECT slot_type FROM customization_slots WHERE product_id = ? AND material_name = ?",
+            (product_id, material),
+        ).fetchone()
+    if slot is None or slot["slot_type"] != "image":
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"La surface « {material} » doit être de type « Image client » "
+                "pour proposer des images prédéfinies"
+            ),
+        )
 
     data = await file.read(config.MAX_IMAGE_SIZE + 1)
     if len(data) > config.MAX_IMAGE_SIZE:
@@ -302,7 +322,7 @@ def update_product(
         fields = payload.model_dump(exclude_unset=True)
         updates: list[str] = []
         values: list = []
-        for key in ("nom", "description", "categorie", "base_price"):
+        for key in ("nom", "description", "categorie", "base_price", "tva_rate"):
             if key in fields and fields[key] is not None:
                 value = fields[key]
                 if key == "nom":
@@ -313,6 +333,9 @@ def update_product(
                     value = value.strip()
                 updates.append(f"{key} = ?")
                 values.append(value)
+        if "stock_quantity" in fields:
+            updates.append("stock_quantity = ?")
+            values.append(fields["stock_quantity"])
         if "is_published" in fields and fields["is_published"] is not None:
             if fields["is_published"] and not product["glb_filename"]:
                 raise HTTPException(
@@ -484,7 +507,35 @@ def update_customization(
                             detail=f"Couleur invalide pour « {option.label} » (format #RRGGBB attendu)",
                         )
 
-        db.execute("DELETE FROM customization_slots WHERE product_id = ?", (product_id,))
+        preset_materials = {
+            r["material_name"]
+            for r in db.execute(
+                "SELECT DISTINCT material_name FROM preset_images "
+                "WHERE product_id = ? AND is_active = 1",
+                (product_id,),
+            ).fetchall()
+        }
+        incoming_types = {slot.material_name: slot.slot_type for slot in payload.slots}
+        for material in sorted(preset_materials):
+            if incoming_types.get(material) != "image":
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"La surface « {material} » a des images prédéfinies : gardez-la de type "
+                        "« Image client » ou supprimez d'abord ses images prédéfinies"
+                    ),
+                )
+
+        existing = {
+            r["material_name"]: dict(r)
+            for r in db.execute(
+                "SELECT * FROM customization_slots WHERE product_id = ?", (product_id,)
+            ).fetchall()
+        }
+        for material, current in existing.items():
+            if material not in seen:
+                db.execute("DELETE FROM customization_slots WHERE id = ?", (current["id"],))
+
         for position, slot in enumerate(payload.slots):
             label = slot.label.strip()
             options = [opt.model_copy() for opt in slot.options]
@@ -493,24 +544,44 @@ def update_customization(
                 if not any(opt.is_default for opt in options):
                     options[0].is_default = True
                 default_value = next(opt.value for opt in options if opt.is_default)
-            cur = db.execute(
-                "INSERT INTO customization_slots "
-                "(product_id, material_name, label, slot_type, default_value, allow_image, "
-                "image_price_delta, image_projection, position) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    product_id,
-                    slot.material_name,
-                    label,
-                    slot.slot_type,
-                    default_value,
-                    1 if slot.slot_type == "image" else 0,
-                    slot.image_price_delta if slot.slot_type == "image" else 0.0,
-                    slot.image_projection if slot.slot_type == "image" else "auto",
-                    position,
-                ),
-            )
-            slot_id = cur.lastrowid
+            current = existing.get(slot.material_name)
+            if current is not None:
+                slot_id = current["id"]
+                db.execute(
+                    "UPDATE customization_slots SET label = ?, slot_type = ?, default_value = ?, "
+                    "allow_image = ?, image_price_delta = ?, image_projection = ?, position = ? "
+                    "WHERE id = ?",
+                    (
+                        label,
+                        slot.slot_type,
+                        default_value,
+                        1 if slot.slot_type == "image" else 0,
+                        slot.image_price_delta if slot.slot_type == "image" else 0.0,
+                        slot.image_projection if slot.slot_type == "image" else "auto",
+                        position,
+                        slot_id,
+                    ),
+                )
+                db.execute("DELETE FROM slot_options WHERE slot_id = ?", (slot_id,))
+            else:
+                cur = db.execute(
+                    "INSERT INTO customization_slots "
+                    "(product_id, material_name, label, slot_type, default_value, allow_image, "
+                    "image_price_delta, image_projection, position) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        product_id,
+                        slot.material_name,
+                        label,
+                        slot.slot_type,
+                        default_value,
+                        1 if slot.slot_type == "image" else 0,
+                        slot.image_price_delta if slot.slot_type == "image" else 0.0,
+                        slot.image_projection if slot.slot_type == "image" else "auto",
+                        position,
+                    ),
+                )
+                slot_id = cur.lastrowid
             if options:
                 default_taken = False
                 for option in options:

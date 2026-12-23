@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <title>Réinitialiser le mot de passe — Forma3D</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body data-page="reset">
+  <div id="app-header"></div>
+
+  <main class="auth-page">
+    <div class="auth-card">
+      <h1>Nouveau mot de passe</h1>
+      <p class="auth-sub">Choisissez un nouveau mot de passe d'au moins 8 caractères.</p>
+
+      <div id="reset-success" class="form-success hidden" role="status"></div>
+      <div id="reset-error" class="form-error hidden" role="alert"></div>
+
+      <form id="reset-form" novalidate>
+        <div class="field">
+          <label class="field-label" for="reset-password">Nouveau mot de passe</label>
+          <input class="input" id="reset-password" name="password" type="password" autocomplete="new-password" placeholder="8 caractères minimum" minlength="8" required>
+        </div>
+        <div class="field">
+          <label class="field-label" for="reset-confirm">Confirmer le mot de passe</label>
+          <input class="input" id="reset-confirm" name="confirm" type="password" autocomplete="new-password" placeholder="••••••••" minlength="8" required>
+        </div>
+        <button class="btn btn-primary btn-block" id="reset-submit" type="submit">Réinitialiser</button>
+      </form>
+
+      <p class="auth-alt"><a href="login.html">Retour à la connexion</a></p>
+    </div>
+  </main>
+
+  <script type="module" src="js/api.js"></script>
+  <script type="module" src="js/notifications.js"></script>
+  <script type="module" src="js/layout.js"></script>
+  <script type="module" src="js/account.js"></script>
+</body>
+</html>

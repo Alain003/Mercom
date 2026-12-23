@@ -8,8 +8,8 @@
   <script type="importmap">
   {
     "imports": {
-      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      "three": "./vendor/three/build/three.module.js",
+      "three/addons/": "./vendor/three/examples/jsm/"
     }
   }
   </script>
@@ -41,14 +41,21 @@
         <div class="page-loading"><div class="spinner"></div><span>Chargement du produit…</span></div>
       </div>
       <div class="panel-footer">
+        <div class="total-breakdown" id="total-breakdown"></div>
         <div class="total-row">
-          <span>Total configuré</span>
+          <span>Total TTC</span>
           <strong id="total-price">—</strong>
+        </div>
+        <p class="simulated-payment-note">Paiement simulé — aucun débit réel ne sera effectué.</p>
+        <div class="history-actions">
+          <button class="btn btn-ghost btn-sm" id="undo-btn" type="button" disabled title="Annuler (Ctrl+Z)">↶ Annuler</button>
+          <button class="btn btn-ghost btn-sm" id="redo-btn" type="button" disabled title="Rétablir (Ctrl+Maj+Z)">↷ Rétablir</button>
         </div>
         <div class="panel-actions">
           <button class="btn btn-secondary" id="share-btn" type="button" disabled>Partager</button>
           <button class="btn btn-primary" id="quote-btn" type="button" disabled>Demander un devis</button>
         </div>
+        <button class="btn btn-ghost btn-sm btn-block" id="export-btn" type="button" disabled title="Exporter cette configuration 3D au format GLB">Exporter le modèle 3D (.glb)</button>
         <div id="share-box" class="share-box hidden"></div>
       </div>
     </aside>
@@ -56,9 +63,9 @@
 
   <div id="modal-root"></div>
 
-  <script src="js/api.js"></script>
-  <script src="js/notifications.js"></script>
-  <script src="js/layout.js"></script>
+  <script type="module" src="js/api.js"></script>
+  <script type="module" src="js/notifications.js"></script>
+  <script type="module" src="js/layout.js"></script>
   <script type="module" src="js/configurator.js"></script>
 </body>
 </html>

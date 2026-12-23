@@ -1,9 +1,4 @@
-const TOKEN_KEY = "forma3d_token";
 const USER_KEY = "forma3d_user";
-
-function getToken() {
-  return localStorage.getItem(TOKEN_KEY);
-}
 
 function getUser() {
   try {
@@ -13,13 +8,12 @@ function getUser() {
   }
 }
 
-function setAuth(token, user) {
-  localStorage.setItem(TOKEN_KEY, token);
-  localStorage.setItem(USER_KEY, JSON.stringify(user));
+function setUser(user) {
+  if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
+  else localStorage.removeItem(USER_KEY);
 }
 
 function clearAuth() {
-  localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
 }
 
@@ -49,8 +43,6 @@ function extractDetail(data) {
 async function api(path, options = {}) {
   const { method = "GET", body, formData, auth = true } = options;
   const headers = {};
-  const token = getToken();
-  if (auth && token) headers.Authorization = "Bearer " + token;
 
   let payload;
   if (formData) {
@@ -62,7 +54,12 @@ async function api(path, options = {}) {
 
   let response;
   try {
-    response = await fetch("/api" + path, { method, headers, body: payload });
+    response = await fetch("/api" + path, {
+      method,
+      headers,
+      body: payload,
+      credentials: "same-origin",
+    });
   } catch (err) {
     throw new ApiError("Impossible de joindre le serveur", 0);
   }
@@ -78,7 +75,7 @@ async function api(path, options = {}) {
   }
 
   if (!response.ok) {
-    if (response.status === 401 && auth && getToken()) clearAuth();
+    if (response.status === 401 && auth && getUser()) clearAuth();
     throw new ApiError(extractDetail(data) || "Erreur " + response.status, response.status);
   }
   return data;
@@ -99,19 +96,15 @@ function filenameFromHeader(header, fallback) {
 }
 
 async function download(path, fallbackName = "telechargement") {
-  const headers = {};
-  const token = getToken();
-  if (token) headers.Authorization = "Bearer " + token;
-
   let response;
   try {
-    response = await fetch("/api" + path, { headers });
+    response = await fetch("/api" + path, { credentials: "same-origin" });
   } catch (err) {
     throw new ApiError("Impossible de joindre le serveur", 0);
   }
 
   if (!response.ok) {
-    if (response.status === 401 && token) clearAuth();
+    if (response.status === 401 && getUser()) clearAuth();
     const text = await response.text();
     let data = null;
     if (text) {
@@ -140,4 +133,12 @@ async function download(path, fallbackName = "telechargement") {
   return filename;
 }
 
-window.API = { api, download, getToken, getUser, setAuth, clearAuth, ApiError };
+window.API = {
+  api,
+  download,
+  getUser,
+  setUser,
+  clearAuth,
+  isAuthenticated: () => Boolean(getUser()),
+  ApiError,
+};

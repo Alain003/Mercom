@@ -84,6 +84,9 @@
           '<span class="dot ' + (p.has_model ? "ok" : "warn") + '"></span>' +
           (p.has_model ? "Modèle 3D" : "Sans modèle") +
           "<span>·</span><span>" + slotCount + " surface" + (slotCount > 1 ? "s" : "") + "</span>" +
+          (p.stock_quantity === 0
+            ? '<span class="badge badge-refused">Rupture</span>'
+            : "") +
           (p.pending_orders && p.pending_orders > 0
             ? '<span class="badge badge-pending">' + p.pending_orders + " devis</span>"
             : "") +
@@ -176,8 +179,15 @@
       '<input class="input" id="pf-nom" value="' + esc(p.nom) + '" maxlength="120" required></div>' +
       '<div class="field"><label class="field-label" for="pf-cat">Catégorie</label>' +
       '<input class="input" id="pf-cat" value="' + esc(p.categorie) + '" maxlength="60" placeholder="Ex : Éclairage, Mobilier…"></div>' +
-      '<div class="field"><label class="field-label" for="pf-price">Prix de base (MGA)</label>' +
+      '<div class="field"><label class="field-label" for="pf-price">Prix de base HT (MGA)</label>' +
       '<input class="input" id="pf-price" type="number" min="0" step="0.01" value="' + Number(p.base_price).toFixed(2) + '"></div>' +
+      '<div class="field"><label class="field-label" for="pf-tva">TVA (%)</label>' +
+      '<input class="input" id="pf-tva" type="number" min="0" max="100" step="0.01" value="' +
+      Number(p.tva_rate || 0) + '"></div>' +
+      '<div class="field"><label class="field-label" for="pf-stock">Stock (optionnel)</label>' +
+      '<input class="input" id="pf-stock" type="number" min="0" step="1" placeholder="Illimité" value="' +
+      (p.stock_quantity == null ? "" : Number(p.stock_quantity)) + '">' +
+      '<p class="field-hint">Laisser vide pour un stock illimité.</p></div>' +
       '<div class="field field-full"><label class="field-label" for="pf-desc">Description</label>' +
       '<textarea class="input" id="pf-desc" maxlength="2000">' + esc(p.description) + "</textarea></div>" +
       '<div class="form-actions" style="grid-column:1/-1">' +
@@ -710,19 +720,34 @@
       const nom = form.querySelector("#pf-nom").value.trim();
       const categorie = form.querySelector("#pf-cat").value.trim();
       const basePriceRaw = parseFloat(form.querySelector("#pf-price").value);
+      const tvaRaw = parseFloat(form.querySelector("#pf-tva").value);
+      const stockRaw = form.querySelector("#pf-stock").value.trim();
       const description = form.querySelector("#pf-desc").value.trim();
       if (!nom) {
         toast("Le nom du produit est requis", "error");
         return;
       }
+      if (!Number.isFinite(tvaRaw) || tvaRaw < 0 || tvaRaw > 100) {
+        toast("TVA invalide (0 à 100 %)", "error");
+        return;
+      }
+      let stock_quantity = null;
+      if (stockRaw !== "") {
+        stock_quantity = Number(stockRaw);
+        if (!Number.isInteger(stock_quantity) || stock_quantity < 0) {
+          toast("Stock invalide (entier positif ou vide pour illimité)", "error");
+          return;
+        }
+      }
       const base_price = Number.isFinite(basePriceRaw) && basePriceRaw >= 0 ? basePriceRaw : 0;
+      const tva_rate = tvaRaw;
       const btn = form.querySelector("#save-info-btn");
       btn.disabled = true;
       btn.textContent = "Enregistrement…";
       try {
         await API.api("/products/" + p.id, {
           method: "PATCH",
-          body: { nom, categorie, base_price, description },
+          body: { nom, categorie, base_price, tva_rate, stock_quantity, description },
         });
         toast("Produit enregistré", "success");
         await loadProducts(p.id);
@@ -883,6 +908,76 @@
     return '<div class="sel-list">' + chips + "</div>";
   }
 
+  function financialBreakdownHtml(o, compact) {
+    const rows = [];
+    rows.push(["Sous-total HT", price(o.subtotal != null ? o.subtotal : o.total_price)]);
+    if (Number(o.discount_amount || 0) > 0) {
+      const label =
+        o.discount_type === "percent"
+          ? "Remise (" + Layout.formatRate(o.discount_value) + " %)"
+          : "Remise";
+      rows.push([label, "− " + price(o.discount_amount)]);
+    }
+    rows.push(["TVA (" + Layout.formatRate(o.tva_rate) + " %)", price(o.tva_amount || 0)]);
+    if (Number(o.deposit_amount || 0) > 0) {
+      rows.push([
+        "Acompte demandé (" + Layout.formatRate(o.deposit_percent) + " %)",
+        price(o.deposit_amount),
+      ]);
+    }
+    if (Number(o.amount_paid || 0) > 0) rows.push(["Montant payé", price(o.amount_paid)]);
+    if (Number(o.amount_due || 0) > 0) rows.push(["Reste à payer", price(o.amount_due)]);
+    const html =
+      '<div class="order-breakdown' + (compact ? " compact" : "") + '">' +
+      rows
+        .map(
+          (row) =>
+            '<div class="order-breakdown-row"><span>' + esc(row[0]) + "</span><span>" +
+            esc(row[1]) + "</span></div>"
+        )
+        .join("") +
+      "</div>";
+    let meta = "";
+    if (o.payment_reference) {
+      meta +=
+        '<div class="payment-meta"><span>Référence : <b>' + esc(o.payment_reference) + "</b></span>" +
+        (o.paid_at ? "<span>Payé le " + Layout.formatDate(o.paid_at) + "</span>" : "") +
+        "</div>";
+    }
+    return html + meta;
+  }
+
+  function quoteEditorHtml(o) {
+    if (!["pending", "accepted"].includes(o.status) || (o.payment_status || "unpaid") !== "unpaid") {
+      return "";
+    }
+    const type = o.discount_type || "";
+    const option = (value, label) =>
+      '<option value="' + value + '"' + (value === type ? " selected" : "") + ">" + label + "</option>";
+    return (
+      '<div class="quote-editor">' +
+      '<div class="quote-editor-title">Devis, remise et acompte</div>' +
+      '<div class="quote-editor-grid">' +
+      '<div class="field"><label class="field-label" for="order-discount-type-' + o.id +
+      '">Remise</label><select class="input order-discount-type" id="order-discount-type-' + o.id + '">' +
+      option("", "Aucune") + option("percent", "Pourcentage (%)") + option("amount", "Montant (MGA)") +
+      "</select></div>" +
+      '<div class="field"><label class="field-label" for="order-discount-value-' + o.id +
+      '">Valeur de la remise</label><input class="input order-discount-value" id="order-discount-value-' +
+      o.id + '" type="number" min="0" step="0.01" value="' +
+      Number(o.discount_value || 0) + '"></div>' +
+      '<div class="field"><label class="field-label" for="order-deposit-percent-' + o.id +
+      '">Acompte (%)</label><input class="input order-deposit-percent" id="order-deposit-percent-' +
+      o.id + '" type="number" min="0" max="100" step="0.01" value="' +
+      Number(o.deposit_percent || 0) + '"></div>' +
+      "</div>" +
+      '<div class="order-action-row"><button class="btn btn-secondary btn-sm order-quote-btn" type="button" data-order-id="' +
+      o.id + '">Mettre à jour le devis</button></div>' +
+      '<p class="field-hint">La remise s\'applique au sous-total HT (plafonnée au sous-total). L\'acompte est calculé sur le total TTC.</p>' +
+      "</div>"
+    );
+  }
+
   function renderOrders(orders) {
     ordersCountEl.textContent = orders.length
       ? orders.length + " demande" + (orders.length > 1 ? "s" : "")
@@ -920,17 +1015,21 @@
           '<div class="order-sub">Demande n°' + o.id + " · " + Layout.formatDate(o.created_at) +
           updated + " · Produit : <b>" + esc(o.product_nom) + "</b></div>" +
           "</div>" +
+          '<div class="order-badges">' +
           '<span class="badge ' + (STATUS_BADGES[o.status] || "") + '">' +
-          (STATUS_LABELS[o.status] || o.status) + "</span></div>" +
+          (STATUS_LABELS[o.status] || o.status) + "</span>" +
+          '<span class="badge ' + (Layout.PAYMENT_STATUS_BADGES[o.payment_status] || "") + '">' +
+          esc(Layout.paymentStatusLabel(o.payment_status)) + "</span></div></div>" +
           '<div class="order-body"><div>' +
           preview +
           '<div class="product-meta"><span>Quantité : <b>' + o.quantity + "</b></span><span>·</span>" +
-          "<span>Prix unitaire : <b>" + price(o.unit_price) + "</b></span></div>" +
+          "<span>Prix unitaire HT : <b>" + price(o.unit_price) + "</b></span></div>" +
           selectionChipsHtml(o.selections) +
           (o.message ? '<div class="order-message">' + esc(o.message) + "</div>" : "") +
           "</div>" +
           '<div class="order-side">' +
-          '<div class="order-total">' + price(o.total_price) + "<small>Total estimé</small></div>" +
+          '<div class="order-total">' + price(o.total_price) + "<small>Total TTC</small></div>" +
+          financialBreakdownHtml(o, true) +
           '<select class="input order-status-select" data-order-id="' + o.id +
           '" style="min-width:150px;padding:7px 30px 7px 10px;font-size:.84rem" aria-label="Statut de la demande">' +
           statusOptions + "</select>" +
@@ -938,6 +1037,7 @@
           "&share=" + encodeURIComponent(o.share_code) + '" target="_blank" rel="noopener">Voir la configuration</a>' +
           "</div></div>" +
           '<div class="order-actions">' +
+          quoteEditorHtml(o) +
           '<div class="field order-reply-field"><label class="field-label" for="order-reply-' + o.id +
           '">Réponse au client</label><textarea class="input order-reply-input" id="order-reply-' + o.id +
           '" maxlength="2000" rows="3" placeholder="Réponse visible par le client…">' +
@@ -995,6 +1095,47 @@
         toast(err.message, "error");
       } finally {
         pdfBtn.disabled = false;
+      }
+      return;
+    }
+    const quoteBtn = event.target.closest(".order-quote-btn");
+    if (quoteBtn) {
+      const card = quoteBtn.closest(".order-card");
+      if (!card) return;
+      const type = card.querySelector(".order-discount-type").value;
+      const valueRaw = parseFloat(card.querySelector(".order-discount-value").value);
+      const depositRaw = parseFloat(card.querySelector(".order-deposit-percent").value);
+      const discountValue = type === "" ? 0 : valueRaw;
+      if (type !== "" && (!Number.isFinite(discountValue) || discountValue < 0)) {
+        toast("Valeur de remise invalide", "error");
+        return;
+      }
+      if (type === "percent" && discountValue > 100) {
+        toast("La remise en pourcentage ne peut pas dépasser 100 %", "error");
+        return;
+      }
+      if (!Number.isFinite(depositRaw) || depositRaw < 0 || depositRaw > 100) {
+        toast("Acompte invalide (0 à 100 %)", "error");
+        return;
+      }
+      quoteBtn.disabled = true;
+      quoteBtn.textContent = "Mise à jour…";
+      try {
+        await API.api("/orders/" + quoteBtn.dataset.orderId + "/quote", {
+          method: "PATCH",
+          body: {
+            discount_type: type,
+            discount_value: discountValue,
+            deposit_percent: depositRaw,
+          },
+        });
+        toast("Devis mis à jour", "success");
+        await loadOrders();
+      } catch (err) {
+        if (checkAuthError(err)) return;
+        toast(err.message, "error");
+        quoteBtn.disabled = false;
+        quoteBtn.textContent = "Mettre à jour le devis";
       }
       return;
     }
@@ -1094,8 +1235,13 @@
       '<input class="input" id="np-nom" name="nom" maxlength="120" placeholder="Ex : Lampe d\'atelier" required></div>' +
       '<div class="field"><label class="field-label" for="np-cat">Catégorie</label>' +
       '<input class="input" id="np-cat" name="categorie" maxlength="60" placeholder="Ex : Éclairage"></div>' +
-      '<div class="field"><label class="field-label" for="np-price">Prix de base (MGA)</label>' +
+      '<div class="field"><label class="field-label" for="np-price">Prix de base HT (MGA)</label>' +
       '<input class="input" id="np-price" name="base_price" type="number" min="0" step="0.01" value="0"></div>' +
+      '<div class="field"><label class="field-label" for="np-tva">TVA (%)</label>' +
+      '<input class="input" id="np-tva" name="tva_rate" type="number" min="0" max="100" step="0.01" value="0"></div>' +
+      '<div class="field"><label class="field-label" for="np-stock">Stock (optionnel)</label>' +
+      '<input class="input" id="np-stock" name="stock_quantity" type="number" min="0" step="1" placeholder="Illimité">' +
+      '<p class="field-hint">Laisser vide pour un stock illimité.</p></div>' +
       '<div class="field field-full"><label class="field-label" for="np-desc">Description</label>' +
       '<textarea class="input" id="np-desc" name="description" maxlength="2000" placeholder="Décrivez votre produit…"></textarea></div>' +
       "</div>" +
@@ -1120,20 +1266,33 @@
       const nom = form.nom.value.trim();
       const categorie = form.categorie.value.trim();
       const priceRaw = parseFloat(form.base_price.value);
+      const tvaRaw = parseFloat(form.tva_rate.value);
+      const stockRaw = form.stock_quantity.value.trim();
       const description = form.description.value.trim();
-      if (!nom) {
-        errorBox.textContent = "Le nom du produit est requis.";
+      const fail = (message) => {
+        errorBox.textContent = message;
         errorBox.classList.remove("hidden");
-        return;
+      };
+      if (!nom) return fail("Le nom du produit est requis.");
+      if (!Number.isFinite(tvaRaw) || tvaRaw < 0 || tvaRaw > 100) {
+        return fail("La TVA doit être comprise entre 0 et 100 %.");
+      }
+      let stock_quantity = null;
+      if (stockRaw !== "") {
+        stock_quantity = Number(stockRaw);
+        if (!Number.isInteger(stock_quantity) || stock_quantity < 0) {
+          return fail("Le stock doit être un entier positif ou vide (illimité).");
+        }
       }
       const base_price = Number.isFinite(priceRaw) && priceRaw >= 0 ? priceRaw : 0;
+      const tva_rate = tvaRaw;
       const btn = document.getElementById("np-submit");
       btn.disabled = true;
       btn.textContent = "Création…";
       try {
         const created = await API.api("/products", {
           method: "POST",
-          body: { nom, categorie, base_price, description },
+          body: { nom, categorie, base_price, tva_rate, stock_quantity, description },
         });
         close();
         setActiveTab("products");

@@ -14,6 +14,12 @@ STATUS_LABELS = {
     "refused": "Refusée",
     "completed": "Terminée",
 }
+PAYMENT_STATUS_LABELS = {
+    "unpaid": "Non payé",
+    "deposit_paid": "Acompte réglé",
+    "paid": "Payé",
+    "refunded": "Remboursé",
+}
 
 
 def is_configured() -> bool:
@@ -77,9 +83,42 @@ def send_order_created(recipient: str, order: dict, dashboard_url: str) -> bool:
                 f"Produit : {order.get('product_nom') or ''}",
                 f"Client : {order.get('customer_name') or ''} <{order.get('customer_email') or ''}>",
                 f"Quantité : {order.get('quantity') or 0}",
-                f"Total estimé : {order.get('total_price') or 0} MGA",
+                f"Sous-total HT : {order.get('subtotal') or 0} MGA",
+                *(
+                    [f"Remise : {order.get('discount_amount') or 0} MGA"]
+                    if float(order.get("discount_amount") or 0) > 0
+                    else []
+                ),
+                f"TVA ({float(order.get('tva_rate') or 0):g} %) : {order.get('tva_amount') or 0} MGA",
+                f"Total TTC : {order.get('total_price') or 0} MGA",
                 "",
                 f"Consulter la demande : {dashboard_url}",
+                "",
+                "Forma3D",
+            ]
+        )
+    )
+    return _deliver(message)
+
+
+def send_password_reset(recipient: str, name: str, reset_url: str, expire_minutes: int) -> bool:
+    if not _valid_recipient(recipient):
+        return False
+    message = EmailMessage()
+    message["Subject"] = _safe_subject("Réinitialisation de votre mot de passe Forma3D")
+    message["From"] = config.SMTP_FROM
+    message["To"] = recipient.strip()
+    message.set_content(
+        "\n".join(
+            [
+                f"Bonjour {name or ''},".strip(),
+                "",
+                "Une demande de réinitialisation de votre mot de passe a été reçue.",
+                f"Ce lien est valable {expire_minutes} minutes et ne peut être utilisé qu'une fois :",
+                "",
+                reset_url,
+                "",
+                "Si vous n'êtes pas à l'origine de cette demande, ignorez cet e-mail.",
                 "",
                 "Forma3D",
             ]
@@ -110,6 +149,33 @@ def send_order_updated(
     lines.extend(
         [
             "",
+            f"Sous-total HT : {order.get('subtotal') or 0} MGA",
+        ]
+    )
+    if float(order.get("discount_amount") or 0) > 0:
+        lines.append(f"Remise : {order.get('discount_amount') or 0} MGA")
+    lines.extend(
+        [
+            f"TVA ({float(order.get('tva_rate') or 0):g} %) : {order.get('tva_amount') or 0} MGA",
+            f"Total TTC : {order.get('total_price') or 0} MGA",
+        ]
+    )
+    if float(order.get("deposit_amount") or 0) > 0:
+        lines.append(
+            f"Acompte demandé ({float(order.get('deposit_percent') or 0):g} %) : "
+            f"{order.get('deposit_amount') or 0} MGA"
+        )
+    payment_status = order.get("payment_status") or "unpaid"
+    lines.append(
+        f"Statut du paiement : {PAYMENT_STATUS_LABELS.get(payment_status, payment_status)}"
+    )
+    if float(order.get("amount_paid") or 0) > 0:
+        lines.append(f"Montant payé : {order.get('amount_paid') or 0} MGA")
+    if payment_status in ("unpaid", "deposit_paid") and float(order.get("amount_due") or 0) > 0:
+        lines.append(f"Reste à payer : {order.get('amount_due') or 0} MGA")
+    lines.extend(
+        [
+            "",
             f"Suivre la demande : {tracking_url}",
             f"Télécharger le devis PDF : {pdf_url}",
             "",
@@ -118,6 +184,70 @@ def send_order_updated(
     )
     message = EmailMessage()
     message["Subject"] = _safe_subject(f"Votre demande de devis n°{order.get('id')} — {status}")
+    message["From"] = config.SMTP_FROM
+    message["To"] = recipient.strip()
+    message.set_content("\n".join(lines))
+    return _deliver(message)
+
+
+def send_payment_receipt(
+    recipient: str,
+    order: dict,
+    payment: dict,
+    tracking_url: str,
+    pdf_url: str,
+) -> bool:
+    if not _valid_recipient(recipient):
+        return False
+    kind_label = "Acompte" if payment.get("kind") == "deposit" else "Solde"
+    status_label = PAYMENT_STATUS_LABELS.get(
+        payment.get("status") or order.get("payment_status"),
+        payment.get("status") or order.get("payment_status") or "",
+    )
+    simulated = payment.get("simulated", True)
+    if simulated:
+        intro = [
+            f"Un paiement simulé a été enregistré pour votre demande n°{order.get('id')}.",
+            "Aucun débit réel n'a été effectué.",
+        ]
+        reference_label = "Référence simulée"
+        subject = f"Paiement simulé reçu — demande n°{order.get('id')} ({kind_label})"
+    else:
+        intro = [
+            f"Un paiement a été reçu pour votre demande n°{order.get('id')}.",
+            "Merci pour votre règlement.",
+        ]
+        reference_label = (
+            "Référence Stripe"
+            if (payment.get("provider") or "stripe") == "stripe"
+            else "Référence"
+        )
+        subject = f"Paiement reçu — demande n°{order.get('id')} ({kind_label})"
+    lines = [
+        "Bonjour,",
+        "",
+        *intro,
+        "",
+        f"Type : {kind_label}",
+        f"Montant réglé : {payment.get('amount') or 0} MGA",
+        f"{reference_label} : {payment.get('reference') or ''}",
+        f"Statut du paiement : {status_label}",
+        f"Total TTC : {order.get('total_price') or 0} MGA",
+        f"Montant payé : {order.get('amount_paid') or 0} MGA",
+    ]
+    if float(order.get("amount_due") or 0) > 0:
+        lines.append(f"Reste à payer : {order.get('amount_due') or 0} MGA")
+    lines.extend(
+        [
+            "",
+            f"Suivre la demande : {tracking_url}",
+            f"Télécharger le devis PDF : {pdf_url}",
+            "",
+            "Forma3D",
+        ]
+    )
+    message = EmailMessage()
+    message["Subject"] = _safe_subject(subject)
     message["From"] = config.SMTP_FROM
     message["To"] = recipient.strip()
     message.set_content("\n".join(lines))

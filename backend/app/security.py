@@ -4,7 +4,7 @@ import hmac
 import secrets
 
 import jwt
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from . import config
@@ -46,10 +46,35 @@ def create_access_token(user: dict) -> str:
     payload = {
         "sub": str(user["id"]),
         "role": user["role"],
+        "ver": int(user.get("token_version") or 0),
         "iat": now,
         "exp": now + dt.timedelta(minutes=config.JWT_EXPIRE_MINUTES),
     }
     return jwt.encode(payload, config.SECRET_KEY, algorithm=config.JWT_ALGORITHM)
+
+
+def set_session_cookie(response: Response, user: dict) -> str:
+    token = create_access_token(user)
+    response.set_cookie(
+        key=config.AUTH_COOKIE_NAME,
+        value=token,
+        max_age=max(1, config.JWT_EXPIRE_MINUTES * 60),
+        httponly=True,
+        secure=config.COOKIE_SECURE,
+        samesite="lax",
+        path="/",
+    )
+    return token
+
+
+def clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(
+        key=config.AUTH_COOKIE_NAME,
+        httponly=True,
+        secure=config.COOKIE_SECURE,
+        samesite="lax",
+        path="/",
+    )
 
 
 def create_order_track_token(order_id: int) -> str:
@@ -80,19 +105,31 @@ def _user_from_token(token: str) -> dict | None:
     try:
         payload = jwt.decode(token, config.SECRET_KEY, algorithms=[config.JWT_ALGORITHM])
         user_id = int(payload.get("sub"))
+        token_version = int(payload.get("ver") or 0)
     except Exception:
         return None
     with get_db() as db:
         row = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-    return dict(row) if row else None
+    if row is None:
+        return None
+    user = dict(row)
+    if int(user.get("token_version") or 0) != token_version:
+        return None
+    return user
 
 
 def get_current_user_optional(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
 ) -> dict | None:
-    if credentials is None:
+    token = None
+    if credentials is not None and config.ALLOW_BEARER_AUTH:
+        token = credentials.credentials
+    if not token:
+        token = request.cookies.get(config.AUTH_COOKIE_NAME)
+    if not token:
         return None
-    return _user_from_token(credentials.credentials)
+    return _user_from_token(token)
 
 
 def get_current_user(user: dict | None = Depends(get_current_user_optional)) -> dict:

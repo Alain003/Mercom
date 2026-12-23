@@ -1,0 +1,39 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - forma3d_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  forma3d:
+    build: .
+    image: forma3d:latest
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "${FORMA_PORT:-8000}:8000"
+    env_file:
+      - .env
+    environment:
+      FORMA_DATA_DIR: /app/backend/data
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+    volumes:
+      - forma3d_data:/app/backend/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  forma3d_data:
+  forma3d_redis:

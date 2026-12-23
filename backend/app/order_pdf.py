@@ -25,6 +25,13 @@ STATUS_LABELS = {
     "completed": "Terminée",
 }
 
+PAYMENT_STATUS_LABELS = {
+    "unpaid": "Non payé",
+    "deposit_paid": "Acompte réglé",
+    "paid": "Payé",
+    "refunded": "Remboursé",
+}
+
 
 def _format_date(value) -> str:
     raw = str(value or "").strip()
@@ -250,19 +257,102 @@ def build_order_pdf(row: dict, preview_path: Path | None) -> bytes:
     )
     story.extend([table, Spacer(1, 6 * mm)])
 
-    totals = Table(
+    def num(key, default=0.0):
+        try:
+            value = row.get(key)
+            return float(value) if value is not None else float(default)
+        except (TypeError, ValueError):
+            return float(default)
+
+    quantity = int(row.get("quantity") or 0)
+    unit_price_value = num("unit_price")
+    subtotal_value = num("subtotal", round(unit_price_value * quantity, 2))
+    discount_type = row.get("discount_type") or ""
+    discount_value = num("discount_value")
+    discount_amount = num("discount_amount")
+    tva_rate = num("tva_rate")
+    tva_amount = num("tva_amount", round((subtotal_value - discount_amount) * tva_rate / 100, 2))
+    total_ttc = num("total_price")
+    deposit_percent = num("deposit_percent")
+    deposit_amount = num("deposit_amount")
+    amount_paid = num("amount_paid")
+    payment_status = row.get("payment_status") or "unpaid"
+    if payment_status in ("paid", "refunded"):
+        amount_due = 0.0
+    elif payment_status == "deposit_paid":
+        amount_due = max(0.0, round(total_ttc - amount_paid, 2))
+    elif deposit_amount > 0:
+        amount_due = max(0.0, round(deposit_amount - amount_paid, 2))
+    else:
+        amount_due = max(0.0, round(total_ttc - amount_paid, 2))
+
+    total_rows = [
+        [cell("Quantité", bold=True), cell(str(quantity), align="RIGHT")],
+        [cell("Prix unitaire HT", bold=True), cell(_money(unit_price_value), align="RIGHT")],
+        [cell("Sous-total HT", bold=True), cell(_money(subtotal_value), align="RIGHT")],
+    ]
+    total_index = len(total_rows)
+    if discount_amount > 0:
+        if discount_type == "percent":
+            discount_label = f"Remise ({discount_value:g} %)"
+        else:
+            discount_label = "Remise"
+        total_rows.append(
+            [cell(discount_label, bold=True), cell("- " + _money(discount_amount), align="RIGHT")]
+        )
+    total_rows.append(
         [
-            [cell("Quantité", bold=True), cell(str(row.get("quantity") or 0), align="RIGHT")],
-            [cell("Prix unitaire", bold=True), cell(_money(row.get("unit_price")), align="RIGHT")],
-            [cell("Total estimé", bold=True), cell(_money(row.get("total_price")), bold=True, align="RIGHT")],
-        ],
-        colWidths=[45 * mm, 45 * mm],
-        hAlign="RIGHT",
+            cell(f"TVA ({tva_rate:g} %)", bold=True),
+            cell(_money(tva_amount), align="RIGHT"),
+        ]
     )
+    total_rows.append(
+        [cell("Total TTC", bold=True), cell(_money(total_ttc), bold=True, align="RIGHT")]
+    )
+    grand_total_index = len(total_rows) - 1
+    if deposit_amount > 0:
+        total_rows.append(
+            [
+                cell(f"Acompte demandé ({deposit_percent:g} %)", bold=True),
+                cell(_money(deposit_amount), align="RIGHT"),
+            ]
+        )
+    if amount_paid > 0 or payment_status != "unpaid":
+        total_rows.append(
+            [cell("Montant payé", bold=True), cell(_money(amount_paid), align="RIGHT")]
+        )
+        if payment_status not in ("paid", "refunded"):
+            total_rows.append(
+                [cell("Reste à payer", bold=True), cell(_money(amount_due), align="RIGHT")]
+            )
+        total_rows.append(
+            [
+                cell("Statut du paiement", bold=True),
+                cell(
+                    PAYMENT_STATUS_LABELS.get(payment_status, payment_status),
+                    align="RIGHT",
+                ),
+            ]
+        )
+        if row.get("payment_reference"):
+            total_rows.append(
+                [
+                    cell("Référence", bold=True),
+                    cell(str(row.get("payment_reference")), align="RIGHT"),
+                ]
+            )
+    totals = Table(total_rows, colWidths=[55 * mm, 45 * mm], hAlign="RIGHT")
     totals.setStyle(
         TableStyle(
             [
-                ("LINEABOVE", (0, 2), (-1, 2), 0.8, colors.HexColor("#94a3b8")),
+                ("LINEABOVE", (0, total_index), (-1, total_index), 0.6, colors.HexColor("#cbd5e1")),
+                (
+                    "LINEABOVE",
+                    (0, grand_total_index),
+                    (-1, grand_total_index),
+                    0.8,
+                    colors.HexColor("#94a3b8"),
+                ),
                 ("LEFTPADDING", (0, 0), (-1, -1), 6),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 6),
                 ("TOPPADDING", (0, 0), (-1, -1), 4),

@@ -6,13 +6,27 @@ from pydantic import BaseModel, Field
 class RegisterIn(BaseModel):
     nom: str = Field(min_length=1, max_length=80)
     email: str = Field(min_length=3, max_length=120)
-    password: str = Field(min_length=6, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
     role: Literal["merchant", "customer"] = "customer"
 
 
 class LoginIn(BaseModel):
-    email: str
-    password: str
+    email: str = Field(min_length=3, max_length=120)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class ForgotPasswordIn(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+
+
+class ResetPasswordIn(BaseModel):
+    token: str = Field(min_length=10, max_length=256)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class ChangePasswordIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
 
 
 class ProductIn(BaseModel):
@@ -20,6 +34,8 @@ class ProductIn(BaseModel):
     description: str = Field(default="", max_length=2000)
     categorie: str = Field(default="", max_length=60)
     base_price: float = Field(default=0, ge=0)
+    tva_rate: float = Field(default=0, ge=0, le=100)
+    stock_quantity: int | None = Field(default=None, ge=0, le=1_000_000)
 
 
 class ProductUpdate(BaseModel):
@@ -27,6 +43,8 @@ class ProductUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     categorie: str | None = Field(default=None, max_length=60)
     base_price: float | None = Field(default=None, ge=0)
+    tva_rate: float | None = Field(default=None, ge=0, le=100)
+    stock_quantity: int | None = Field(default=None, ge=0, le=1_000_000)
     is_published: bool | None = None
 
 
@@ -72,3 +90,22 @@ class OrderIn(BaseModel):
 class OrderStatusIn(BaseModel):
     status: Literal["pending", "accepted", "refused", "completed"] | None = None
     merchant_reply: str | None = Field(default=None, max_length=2000)
+
+
+class OrderQuoteIn(BaseModel):
+    discount_type: Literal["", "percent", "amount"] = ""
+    discount_value: float = Field(default=0, ge=0, le=1_000_000_000)
+    deposit_percent: float = Field(default=0, ge=0, le=100)
+
+
+class PaymentIn(BaseModel):
+    kind: Literal["deposit", "balance"] = "deposit"
+
+
+class PushSubscriptionIn(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=2048)
+    keys: dict[str, str] = {}
+
+
+class PushUnsubscribeIn(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=2048)

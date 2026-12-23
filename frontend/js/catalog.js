@@ -83,9 +83,16 @@
     const desc = product.description
       ? Layout.escapeHtml(product.description)
       : "Produit personnalisable en 3D.";
-    const ready = product.has_model
-      ? '<a class="btn btn-primary btn-sm" href="configurator.html?id=' + product.id + '">Personnaliser</a>'
-      : '<span class="badge badge-draft">Bientôt disponible</span>';
+    const outOfStock = product.stock_quantity === 0;
+    const ready = !product.has_model
+      ? '<span class="badge badge-draft">Bientôt disponible</span>'
+      : outOfStock
+        ? '<span class="badge badge-refused">Rupture de stock</span>'
+        : '<a class="btn btn-primary btn-sm" href="configurator.html?id=' + product.id + '">Personnaliser</a>';
+    const stockBadge =
+      product.stock_quantity != null && product.stock_quantity > 0 && product.stock_quantity <= 5
+        ? ' <span class="stock-note">' + product.stock_quantity + " en stock</span>"
+        : "";
     const modelAttr =
       product.has_model && product.model_url
         ? ' data-model-url="' + Layout.escapeHtml(product.model_url) + '"'
@@ -101,7 +108,7 @@
       "<h3>" + Layout.escapeHtml(product.nom) + "</h3>" +
       '<p class="product-desc">' + desc + "</p>" +
       '<div class="product-card-foot">' +
-      '<div class="price"><span class="price-label">À partir de</span><strong>' +
+      '<div class="price"><span class="price-label">À partir de HT' + stockBadge + "</span><strong>" +
       Layout.formatPrice(product.base_price) + "</strong></div>" +
       ready +
       "</div></div></article>"

@@ -28,8 +28,20 @@ def auth(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
 
 
+class BearerTestClient(TestClient):
+    def request(self, method, url, *args, **kwargs):
+        self.cookies.clear()
+        return super().request(method, url, *args, **kwargs)
+
+
 @pytest.fixture(scope="module")
 def client():
+    with BearerTestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture(scope="module")
+def cookie_client():
     with TestClient(app) as test_client:
         yield test_client
 
@@ -1644,6 +1656,22 @@ def test_merchant_preset_images_and_configurations(client, ctx):
     image_slot = next(s for s in detail["slots"] if s["slot_type"] == "image")
     assert [p["id"] for p in image_slot["preset_images"]] == [preset["id"], preset2["id"]]
 
+    res = client.post(
+        f"/api/products/{pid}/presets",
+        data={"material_name": "Corps", "label": "Interdit"},
+        files={"file": ("x.png", png1, "image/png")},
+        headers=auth(mt),
+    )
+    assert res.status_code == 400
+
+    res = client.post(
+        "/api/uploads/texture",
+        data={"product_id": str(pid), "slot_id": str(image_slot["id"])},
+        files={"file": ("client.png", png1, "image/png")},
+    )
+    assert res.status_code == 201, res.text
+    client_upload = res.json()
+
     transform = {
         "zoom": 1.5,
         "offset_x": 0.1,
@@ -1679,6 +1707,24 @@ def test_merchant_preset_images_and_configurations(client, ctx):
     shared_image = next(s for s in shared["selections"] if s["slot_id"] == image_slot["id"])
     assert shared_image["preset_image_id"] == preset["id"]
     assert shared_image["url"] == preset["url"] and shared_image["transform"] == transform
+
+    res = client.post(
+        "/api/configurations",
+        json={
+            "product_id": pid,
+            "selections": {
+                str(image_slot["id"]): {"texture_upload_id": client_upload["id"]}
+            },
+        },
+    )
+    assert res.status_code == 201, res.text
+    upload_cfg = res.json()
+    assert upload_cfg["total_price"] == 115.0
+    upload_entry = next(e for e in upload_cfg["selections"] if e["slot_id"] == image_slot["id"])
+    assert upload_entry["preset_image_id"] is None
+    assert upload_entry["texture_upload_id"] == client_upload["id"]
+    assert upload_entry["url"] == client_upload["url"]
+    assert upload_entry["label"] == "client.png"
 
     res = client.post(
         "/api/orders",
@@ -1747,9 +1793,25 @@ def test_merchant_preset_images_and_configurations(client, ctx):
     )
     assert res.status_code == 400
 
+    bad_resave = {
+        "slots": [
+            {
+                "material_name": "Plaque",
+                "label": "Plaque",
+                "slot_type": "color",
+                "options": [
+                    {"label": "Noir", "value": "#111111", "price_delta": 0, "is_default": True}
+                ],
+            }
+        ]
+    }
+    res = client.put(f"/api/products/{pid}/customization", json=bad_resave, headers=auth(mt))
+    assert res.status_code == 400
+
     res = client.put(f"/api/products/{pid}/customization", json=payload, headers=auth(mt))
     assert res.status_code == 200, res.text
     new_image_slot = next(s for s in res.json()["slots"] if s["slot_type"] == "image")
+    assert new_image_slot["id"] == image_slot["id"]
     assert [p["id"] for p in new_image_slot["preset_images"]] == [preset["id"], preset2["id"]]
     res = client.post(
         "/api/configurations",
@@ -1761,6 +1823,19 @@ def test_merchant_preset_images_and_configurations(client, ctx):
     assert res.status_code == 201, res.text
     resaved_entry = next(e for e in res.json()["selections"] if e["slot_id"] == new_image_slot["id"])
     assert resaved_entry["preset_image_id"] == preset["id"]
+    res = client.post(
+        "/api/configurations",
+        json={
+            "product_id": pid,
+            "selections": {str(new_image_slot["id"]): {"texture_upload_id": client_upload["id"]}},
+        },
+    )
+    assert res.status_code == 201, res.text
+    resaved_upload = next(
+        e for e in res.json()["selections"] if e["slot_id"] == new_image_slot["id"]
+    )
+    assert resaved_upload["url"] == client_upload["url"]
+    assert resaved_upload["preset_image_id"] is None
 
     res = client.delete(f"/api/products/{pid}/presets/{preset['id']}", headers=auth(ct))
     assert res.status_code == 403

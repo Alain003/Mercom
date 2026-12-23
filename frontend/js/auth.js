@@ -61,19 +61,19 @@
   }
 
   async function completeGoogleLogin(errorBox) {
-    const hash = window.location.hash || "";
-    if (!hash.startsWith("#google_token=")) return false;
-    const token = decodeURIComponent(hash.slice("#google_token=".length).split("&")[0]);
-    window.history.replaceState(null, "", window.location.pathname + window.location.search);
-    if (!token) {
-      showError(errorBox, GOOGLE_ERROR_MESSAGES.google);
-      return false;
-    }
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has("google")) return false;
+    params.delete("google");
+    const query = params.toString();
+    window.history.replaceState(
+      null,
+      "",
+      window.location.pathname + (query ? "?" + query : "") + window.location.hash
+    );
     errorBox.classList.add("hidden");
-    API.setAuth(token, null);
     try {
-      const user = await API.api("/auth/me");
-      API.setAuth(token, user);
+      const user = await API.api("/auth/me", { auth: false });
+      API.setUser(user);
       redirectAfterAuth(user, takeGoogleNext());
       return true;
     } catch (err) {
@@ -127,6 +127,11 @@
     showGoogleError(errorBox);
     completeGoogleLogin(errorBox);
     initGoogleAuth();
+    const successBox = document.getElementById("login-success");
+    if (successBox && params.get("reset") === "1") {
+      successBox.textContent = "Votre mot de passe a été mis à jour. Connectez-vous.";
+      successBox.classList.remove("hidden");
+    }
     if (form) {
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
@@ -145,7 +150,7 @@
             body: { email, password },
             auth: false,
           });
-          API.setAuth(data.access_token, data.user);
+          API.setUser(data.user);
           redirectAfterAuth(data.user);
         } catch (err) {
           showError(errorBox, err.message);
@@ -172,8 +177,8 @@
           showError(errorBox, "Renseignez votre nom et votre e-mail.");
           return;
         }
-        if (password.length < 6) {
-          showError(errorBox, "Le mot de passe doit contenir au moins 6 caractères.");
+        if (password.length < 8) {
+          showError(errorBox, "Le mot de passe doit contenir au moins 8 caractères.");
           return;
         }
         submit.disabled = true;
@@ -184,7 +189,7 @@
             body: { nom, email, password, role: "customer" },
             auth: false,
           });
-          API.setAuth(data.access_token, data.user);
+          API.setUser(data.user);
           redirectAfterAuth(data.user);
         } catch (err) {
           showError(errorBox, err.message);

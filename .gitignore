@@ -10,6 +10,16 @@ __pycache__/
 backend/data/
 backend/uploads/
 
+# Node / Playwright / Vite
+node_modules/
+e2e/node_modules/
+frontend/node_modules/
+frontend/dist/
+e2e/playwright-report/
+e2e/test-results/
+playwright-report/
+test-results/
+
 # Divers
 .DS_Store
 Thumbs.db

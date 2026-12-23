@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mot de passe oublié — Forma3D</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body data-page="forgot">
+  <div id="app-header"></div>
+
+  <main class="auth-page">
+    <div class="auth-card">
+      <h1>Mot de passe oublié</h1>
+      <p class="auth-sub">Saisissez l'adresse e-mail de votre compte. Si un compte existe, vous recevrez un lien de réinitialisation valable 30 minutes.</p>
+
+      <div id="forgot-success" class="form-success hidden" role="status"></div>
+      <div id="forgot-error" class="form-error hidden" role="alert"></div>
+
+      <form id="forgot-form" novalidate>
+        <div class="field">
+          <label class="field-label" for="forgot-email">Adresse e-mail</label>
+          <input class="input" id="forgot-email" name="email" type="email" autocomplete="email" placeholder="vous@exemple.fr" required>
+        </div>
+        <button class="btn btn-primary btn-block" id="forgot-submit" type="submit">Envoyer le lien</button>
+      </form>
+
+      <p class="auth-alt"><a href="login.html">Retour à la connexion</a></p>
+    </div>
+  </main>
+
+  <script type="module" src="js/api.js"></script>
+  <script type="module" src="js/notifications.js"></script>
+  <script type="module" src="js/layout.js"></script>
+  <script type="module" src="js/account.js"></script>
+</body>
+</html>

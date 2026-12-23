@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mon compte — Forma3D</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body data-page="account">
+  <div id="app-header"></div>
+
+  <main class="container account-page">
+    <div class="dash-head">
+      <div>
+        <h1>Mon compte</h1>
+        <p>Gérez vos informations et votre mot de passe.</p>
+      </div>
+    </div>
+
+    <div class="account-grid">
+      <section class="panel">
+        <div class="panel-head"><h2 class="panel-title">Informations</h2></div>
+        <div id="account-info" class="account-info"></div>
+        <div class="form-actions" style="margin-top:16px">
+          <a class="btn btn-secondary btn-sm" id="account-orders-link" href="mes-demandes.html">Mes demandes</a>
+          <button class="btn btn-ghost btn-sm" id="account-logout-btn" type="button">Se déconnecter</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><h2 class="panel-title">Changer le mot de passe</h2></div>
+        <div id="account-password-note" class="form-error hidden" role="status"></div>
+        <div id="account-success" class="form-success hidden" role="status"></div>
+        <div id="account-error" class="form-error hidden" role="alert"></div>
+        <form id="account-password-form" novalidate>
+          <div class="field">
+            <label class="field-label" for="account-current">Mot de passe actuel</label>
+            <input class="input" id="account-current" name="current_password" type="password" autocomplete="current-password" required>
+          </div>
+          <div class="field">
+            <label class="field-label" for="account-new">Nouveau mot de passe</label>
+            <input class="input" id="account-new" name="new_password" type="password" autocomplete="new-password" placeholder="8 caractères minimum" minlength="8" required>
+          </div>
+          <div class="field">
+            <label class="field-label" for="account-confirm">Confirmer le nouveau mot de passe</label>
+            <input class="input" id="account-confirm" name="confirm" type="password" autocomplete="new-password" required>
+          </div>
+          <button class="btn btn-primary" id="account-submit" type="submit">Mettre à jour le mot de passe</button>
+        </form>
+      </section>
+    </div>
+  </main>
+
+  <script type="module" src="js/api.js"></script>
+  <script type="module" src="js/notifications.js"></script>
+  <script type="module" src="js/layout.js"></script>
+  <script type="module" src="js/account.js"></script>
+</body>
+</html>
