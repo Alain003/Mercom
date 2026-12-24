@@ -1007,16 +1007,22 @@
     if (details) details.hidden = !open;
   }
 
-  function scrollToOrderHash() {
+  let scrolledOrderHash = "";
+  let openHashOnNextRender = false;
+
+  function scrollToOrderHash(forceOpen = false) {
     const hash = window.location.hash;
     if (!hash.startsWith("#order-")) return;
     const target = document.getElementById(hash.slice(1));
     if (!target) return;
     const toggle = target.querySelector("[data-order-toggle]");
-    if (toggle && toggle.getAttribute("aria-expanded") !== "true") {
+    if (forceOpen && toggle && toggle.getAttribute("aria-expanded") !== "true") {
       setOrderOpen(target, toggle, toggle.dataset.orderToggle, true);
     }
-    setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+    if (forceOpen || scrolledOrderHash !== hash) {
+      scrolledOrderHash = hash;
+      setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+    }
   }
 
   function renderOrders(orders) {
@@ -1101,7 +1107,11 @@
         );
       })
       .join("");
-    if (state.activeTab === "orders") scrollToOrderHash();
+    if (state.activeTab === "orders") {
+      const forceOpen = openHashOnNextRender;
+      openHashOnNextRender = false;
+      scrollToOrderHash(forceOpen);
+    }
   }
 
   function ordersQueryString() {
@@ -1268,8 +1278,9 @@
     if (state.activeTab !== "orders") setActiveTab("orders", { scroll: false, load: false });
     const target = document.getElementById(window.location.hash.slice(1));
     if (target) {
-      scrollToOrderHash();
+      scrollToOrderHash(true);
     } else {
+      openHashOnNextRender = true;
       loadOrders();
     }
   });

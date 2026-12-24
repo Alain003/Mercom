@@ -569,6 +569,43 @@ def test_stock_lifecycle_and_refund_on_refusal(client, users, monkeypatch):
     assert refund_notif["type"] == "status_changed"
     assert "Refusée" in refund_notif["title"]
 
+    res = client.patch(f"/api/products/{pid}", json={"stock_quantity": 1}, headers=auth(mt))
+    assert res.status_code == 200
+    res = client.patch(
+        f"/api/orders/{second['id']}/status", json={"status": "accepted"}, headers=auth(mt)
+    )
+    assert res.status_code == 400
+    assert "Stock insuffisant" in res.json()["detail"]
+    tracked = client.get(f"/api/orders/track/{second['tracking_token']}").json()
+    assert tracked["status"] == "refused"
+    assert tracked["payment_status"] == "refunded"
+
+    res = client.patch(f"/api/products/{pid}", json={"stock_quantity": 5}, headers=auth(mt))
+    assert res.status_code == 200
+    res = client.patch(
+        f"/api/orders/{second['id']}/status", json={"status": "accepted"}, headers=auth(mt)
+    )
+    assert res.status_code == 200, res.text
+    reactivated = res.json()
+    assert reactivated["status"] == "accepted"
+    assert reactivated["payment_status"] == "unpaid"
+    assert reactivated["amount_paid"] == 0.0
+    assert reactivated["amount_due"] == 125.0
+    assert reactivated["payment_reference"] == ""
+    assert reactivated["paid_at"] is None
+    assert client.get(f"/api/products/{pid}").json()["stock_quantity"] == 3
+
+    res = client.post(f"/api/orders/{second['id']}/pay", json={"kind": "deposit"}, headers=auth(ct))
+    assert res.status_code == 200, res.text
+    assert res.json()["payment_status"] == "deposit_paid"
+    assert res.json()["amount_paid"] == 125.0
+    res = client.post(f"/api/orders/{second['id']}/pay", json={"kind": "balance"}, headers=auth(ct))
+    assert res.status_code == 200, res.text
+    paid_again = res.json()
+    assert paid_again["payment_status"] == "paid"
+    assert paid_again["amount_paid"] == 250.0
+    assert paid_again["amount_due"] == 0.0
+
 
 def test_stock_decrement_guard_is_atomic(client, users):
     mt = users["merchant"]

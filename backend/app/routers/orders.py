@@ -965,6 +965,11 @@ def update_order_status(
         if new_status == "refused" and payment_status in ("deposit_paid", "paid"):
             payment_status = "refunded"
             refunded = True
+        reopened_after_refund = (
+            status_changed and payment_status == "refunded" and new_status != "refused"
+        )
+        if reopened_after_refund:
+            payment_status = "unpaid"
         if status_changed:
             stock_before = old["status"] in STOCK_HOLD_STATUSES
             stock_after = new_status in STOCK_HOLD_STATUSES
@@ -1007,6 +1012,12 @@ def update_order_status(
                 "updated_at = datetime('now') WHERE id = ?",
                 (new_status, new_reply, payment_status, order_id),
             )
+        if reopened_after_refund:
+            db.execute(
+                "UPDATE orders SET amount_paid = 0, payment_reference = '', paid_at = NULL "
+                "WHERE id = ?",
+                (order_id,),
+            )
         row = db.execute(ORDER_SELECT + "WHERE o.id = ?", (order_id,)).fetchone()
         if row["customer_id"] and (status_changed or reply_changed or refunded):
             if reply_changed and not status_changed and not refunded:
@@ -1017,6 +1028,8 @@ def update_order_status(
                 notification_type = "status_changed"
                 title = f"Demande n°{order_id} : {STATUS_LABELS.get(new_status, new_status)}"
                 body = "Votre demande de devis a changé de statut."
+                if reopened_after_refund:
+                    body += "\nPaiement remboursé : un nouveau règlement est requis."
                 if reply_changed and new_reply:
                     body += f"\nRéponse : {new_reply[:500]}"
                 if refunded:

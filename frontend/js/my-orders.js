@@ -275,16 +275,21 @@
     );
   }
 
-  function scrollToOrderHash() {
+  let scrolledOrderHash = "";
+
+  function scrollToOrderHash(forceOpen = false) {
     const hash = window.location.hash;
     if (!hash.startsWith("#order-")) return;
     const target = document.getElementById(hash.slice(1));
     if (!target) return;
     const toggle = target.querySelector("[data-order-toggle]");
-    if (toggle && toggle.getAttribute("aria-expanded") !== "true") {
+    if (forceOpen && toggle && toggle.getAttribute("aria-expanded") !== "true") {
       setOrderOpen(target, toggle, toggle.dataset.orderToggle, true);
     }
-    setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+    if (forceOpen || scrolledOrderHash !== hash) {
+      scrolledOrderHash = hash;
+      setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+    }
   }
 
   function renderList(orders) {
@@ -449,7 +454,7 @@
     );
   }
 
-  window.addEventListener("hashchange", scrollToOrderHash);
+  window.addEventListener("hashchange", () => scrollToOrderHash(true));
 
   loadPaymentConfig().then(() => {
     handlePaymentReturn();
