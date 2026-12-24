@@ -5,14 +5,14 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 
-from py_vapid import Vapid
-from pywebpush import WebPushException, webpush
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
     NoEncryption,
     PrivateFormat,
 )
+from py_vapid import Vapid
+from pywebpush import WebPushException, webpush
 
 from . import config
 from .database import get_db

@@ -57,7 +57,9 @@ export class ProductViewer {
       });
     } catch (err) {
       const detail = err && err.message ? " (" + err.message + ")" : "";
-      throw new Error("WebGL n'est pas disponible sur cet appareil" + detail);
+      throw new Error("WebGL n'est pas disponible sur cet appareil" + detail, {
+        cause: err,
+      });
     }
     this.renderer = renderer;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));

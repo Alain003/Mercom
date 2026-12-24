@@ -54,6 +54,15 @@ def _round_money(value) -> float:
         return 0.0
 
 
+def _decrement_stock(db, product_id: int, quantity: int) -> bool:
+    cur = db.execute(
+        "UPDATE products SET stock_quantity = stock_quantity - ? "
+        "WHERE id = ? AND stock_quantity IS NOT NULL AND stock_quantity >= ?",
+        (quantity, product_id, quantity),
+    )
+    return cur.rowcount == 1
+
+
 def _compute_totals(
     subtotal: float,
     tva_rate: float,
@@ -961,27 +970,24 @@ def update_order_status(
             stock_after = new_status in STOCK_HOLD_STATUSES
             if stock_before != stock_after:
                 if stock_after:
-                    current = db.execute(
-                        "SELECT stock_quantity FROM products WHERE id = ?",
-                        (old["product_id"],),
-                    ).fetchone()
-                    stock_now = current["stock_quantity"] if current else None
-                    if stock_now is not None and stock_now < old["quantity"]:
-                        raise HTTPException(
-                            status_code=400,
-                            detail=(
-                                "Stock insuffisant pour accepter cette demande : "
-                                f"{stock_now} unité"
-                                + ("s" if stock_now > 1 else "")
-                                + " disponible"
-                                + ("s" if stock_now > 1 else "")
-                            ),
-                        )
-                    db.execute(
-                        "UPDATE products SET stock_quantity = stock_quantity - ? "
-                        "WHERE id = ? AND stock_quantity IS NOT NULL",
-                        (old["quantity"], old["product_id"]),
-                    )
+                    if not _decrement_stock(db, old["product_id"], old["quantity"]):
+                        current = db.execute(
+                            "SELECT stock_quantity FROM products WHERE id = ?",
+                            (old["product_id"],),
+                        ).fetchone()
+                        remaining = current["stock_quantity"] if current else None
+                        if remaining is not None:
+                            remaining = max(0, int(remaining))
+                            raise HTTPException(
+                                status_code=400,
+                                detail=(
+                                    "Stock insuffisant pour accepter cette demande : "
+                                    f"{remaining} unité"
+                                    + ("s" if remaining > 1 else "")
+                                    + " disponible"
+                                    + ("s" if remaining > 1 else "")
+                                ),
+                            )
                 else:
                     db.execute(
                         "UPDATE products SET stock_quantity = stock_quantity + ? "

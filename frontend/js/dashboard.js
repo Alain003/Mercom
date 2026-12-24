@@ -4,6 +4,7 @@
 
   const esc = Layout.escapeHtml;
   const price = Layout.formatPrice;
+  const toast = (message, type) => window.Layout.toast(message, type);
 
   const FINISH_KEYS = ["mat", "satin", "brillant", "metallique", "brose"];
   const FINISH_LABELS = {
@@ -48,6 +49,8 @@
     materials: [],
     presets: [],
     activeTab: "products",
+    expandedOrderIds: new Set(),
+    collapsedOrderIds: new Set(),
   };
 
   function checkAuthError(err) {
@@ -978,6 +981,44 @@
     );
   }
 
+  function hashOrderTargetId() {
+    const hash = window.location.hash;
+    return hash.startsWith("#order-") ? hash.slice("#order-".length) : "";
+  }
+
+  function isOrderOpen(o) {
+    const id = String(o.id);
+    if (state.expandedOrderIds.has(id)) return true;
+    if (state.collapsedOrderIds.has(id)) return false;
+    return o.status === "pending" || hashOrderTargetId() === id;
+  }
+
+  function setOrderOpen(card, toggle, id, open) {
+    if (open) {
+      state.collapsedOrderIds.delete(id);
+      state.expandedOrderIds.add(id);
+    } else {
+      state.expandedOrderIds.delete(id);
+      state.collapsedOrderIds.add(id);
+    }
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    card.classList.toggle("is-open", open);
+    const details = card.querySelector(".order-details");
+    if (details) details.hidden = !open;
+  }
+
+  function scrollToOrderHash() {
+    const hash = window.location.hash;
+    if (!hash.startsWith("#order-")) return;
+    const target = document.getElementById(hash.slice(1));
+    if (!target) return;
+    const toggle = target.querySelector("[data-order-toggle]");
+    if (toggle && toggle.getAttribute("aria-expanded") !== "true") {
+      setOrderOpen(target, toggle, toggle.dataset.orderToggle, true);
+    }
+    setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+  }
+
   function renderOrders(orders) {
     ordersCountEl.textContent = orders.length
       ? orders.length + " demande" + (orders.length > 1 ? "s" : "")
@@ -990,6 +1031,7 @@
     }
     ordersEl.innerHTML = orders
       .map((o) => {
+        const open = isOrderOpen(o);
         const statusOptions = Object.keys(STATUS_LABELS)
           .map(
             (st) =>
@@ -1008,18 +1050,24 @@
             ? " · Mis à jour " + Layout.formatDate(o.updated_at)
             : "";
         return (
-          '<article class="order-card" id="order-' + o.id + '" data-order-id="' + o.id + '">' +
-          '<div class="order-head"><div>' +
-          '<div class="order-client">' + esc(o.customer_name) +
-          ' · <a href="mailto:' + esc(o.customer_email) + '">' + esc(o.customer_email) + "</a></div>" +
-          '<div class="order-sub">Demande n°' + o.id + " · " + Layout.formatDate(o.created_at) +
-          updated + " · Produit : <b>" + esc(o.product_nom) + "</b></div>" +
-          "</div>" +
-          '<div class="order-badges">' +
+          '<article class="order-card merchant-order-card' + (open ? " is-open" : "") +
+          '" id="order-' + o.id + '" data-order-id="' + o.id + '">' +
+          '<button class="order-summary" type="button" data-order-toggle="' + o.id +
+          '" aria-expanded="' + (open ? "true" : "false") + '" aria-controls="order-details-' +
+          o.id + '">' +
+          '<span class="order-summary-main">' +
+          '<span class="order-client">' + esc(o.customer_name) + " · " + esc(o.customer_email) + "</span>" +
+          '<span class="order-sub">Demande n°' + o.id + " · " + Layout.formatDate(o.created_at) +
+          updated + " · Produit : <b>" + esc(o.product_nom) + "</b></span></span>" +
+          '<span class="order-badges">' +
           '<span class="badge ' + (STATUS_BADGES[o.status] || "") + '">' +
           (STATUS_LABELS[o.status] || o.status) + "</span>" +
           '<span class="badge ' + (Layout.PAYMENT_STATUS_BADGES[o.payment_status] || "") + '">' +
-          esc(Layout.paymentStatusLabel(o.payment_status)) + "</span></div></div>" +
+          esc(Layout.paymentStatusLabel(o.payment_status)) + "</span></span>" +
+          '<span class="order-summary-total">' + price(o.total_price) + "<small>Total TTC</small></span>" +
+          '<span class="order-chevron" aria-hidden="true">▾</span>' +
+          "</button>" +
+          '<div class="order-details" id="order-details-' + o.id + '"' + (open ? "" : " hidden") + ">" +
           '<div class="order-body"><div>' +
           preview +
           '<div class="product-meta"><span>Quantité : <b>' + o.quantity + "</b></span><span>·</span>" +
@@ -1030,14 +1078,16 @@
           '<div class="order-side">' +
           '<div class="order-total">' + price(o.total_price) + "<small>Total TTC</small></div>" +
           financialBreakdownHtml(o, true) +
-          '<select class="input order-status-select" data-order-id="' + o.id +
-          '" style="min-width:150px;padding:7px 30px 7px 10px;font-size:.84rem" aria-label="Statut de la demande">' +
-          statusOptions + "</select>" +
+          '<a class="btn btn-ghost btn-sm" href="mailto:' + esc(o.customer_email) +
+          '">Contacter le client</a>' +
           '<a class="btn btn-ghost btn-sm" href="configurator.html?id=' + o.product_id +
           "&share=" + encodeURIComponent(o.share_code) + '" target="_blank" rel="noopener">Voir la configuration</a>' +
           "</div></div>" +
           '<div class="order-actions">' +
           quoteEditorHtml(o) +
+          '<div class="field order-status-field"><label class="field-label" for="order-status-' + o.id +
+          '">Statut de la demande</label><select class="input order-status-select" id="order-status-' +
+          o.id + '" data-order-id="' + o.id + '">' + statusOptions + "</select></div>" +
           '<div class="field order-reply-field"><label class="field-label" for="order-reply-' + o.id +
           '">Réponse au client</label><textarea class="input order-reply-input" id="order-reply-' + o.id +
           '" maxlength="2000" rows="3" placeholder="Réponse visible par le client…">' +
@@ -1047,15 +1097,11 @@
           '">Télécharger le PDF</button>' +
           '<button class="btn btn-primary btn-sm order-save-btn" type="button" data-order-id="' + o.id +
           '">Mettre à jour</button>' +
-          "</div></div></article>"
+          "</div></div></div></article>"
         );
       })
       .join("");
-    const hash = window.location.hash;
-    if (state.activeTab === "orders" && hash.startsWith("#order-")) {
-      const target = document.getElementById(hash.slice(1));
-      if (target) setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
-    }
+    if (state.activeTab === "orders") scrollToOrderHash();
   }
 
   function ordersQueryString() {
@@ -1085,6 +1131,15 @@
   }
 
   ordersEl.addEventListener("click", async (event) => {
+    const toggle = event.target.closest("[data-order-toggle]");
+    if (toggle) {
+      const card = toggle.closest(".merchant-order-card");
+      if (card) {
+        const open = toggle.getAttribute("aria-expanded") !== "true";
+        setOrderOpen(card, toggle, toggle.dataset.orderToggle, open);
+      }
+      return;
+    }
     const pdfBtn = event.target.closest(".order-pdf-btn");
     if (pdfBtn) {
       pdfBtn.disabled = true;
@@ -1129,6 +1184,9 @@
             deposit_percent: depositRaw,
           },
         });
+        const orderId = String(quoteBtn.dataset.orderId);
+        state.collapsedOrderIds.delete(orderId);
+        state.expandedOrderIds.add(orderId);
         toast("Devis mis à jour", "success");
         await loadOrders();
       } catch (err) {
@@ -1155,6 +1213,9 @@
           merchant_reply: reply.value.trim(),
         },
       });
+      const orderId = String(saveBtn.dataset.orderId);
+      state.collapsedOrderIds.delete(orderId);
+      state.expandedOrderIds.add(orderId);
       toast("Demande mise à jour : " + STATUS_LABELS[updated.status], "success");
       await loadOrders();
       try {
@@ -1207,7 +1268,7 @@
     if (state.activeTab !== "orders") setActiveTab("orders", { scroll: false, load: false });
     const target = document.getElementById(window.location.hash.slice(1));
     if (target) {
-      setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "center" }), 0);
+      scrollToOrderHash();
     } else {
       loadOrders();
     }

@@ -127,13 +127,27 @@ test("configurateur multi-calques, undo/redo, devis, SSE et suivi client", async
 
   await merchantPage.click("#tab-orders");
   await merchantPage.fill("#orders-search", email);
-  await expect(merchantPage.locator("#orders-list .order-card")).toContainText(email, {
-    timeout: 15000,
-  });
+  const merchantOrder = merchantPage.locator("#orders-list .order-card");
+  await expect(merchantOrder).toContainText(email, { timeout: 15000 });
+  const merchantToggle = merchantOrder.locator("[data-order-toggle]");
+  await expect(merchantOrder.locator(".order-details")).toBeVisible();
+  await expect(merchantToggle).toHaveAttribute("aria-expanded", "true");
+  await merchantToggle.click();
+  await expect(merchantOrder.locator(".order-details")).toBeHidden();
+  await expect(merchantToggle).toHaveAttribute("aria-expanded", "false");
+  await merchantToggle.click();
+  await expect(merchantOrder.locator(".order-details")).toBeVisible();
 
   await page.goto(trackingHref);
-  await expect(page.locator(".client-order-card")).toBeVisible({ timeout: 15000 });
-  await expect(page.locator(".client-order-card")).toContainText("Console LUMEN");
+  const clientOrder = page.locator(".client-order-card");
+  await expect(clientOrder).toBeVisible({ timeout: 15000 });
+  await expect(clientOrder).toContainText("Console LUMEN");
+  const clientToggle = clientOrder.locator("[data-order-toggle]");
+  await expect(clientOrder.locator(".order-details")).toBeVisible();
+  await clientToggle.click();
+  await expect(clientOrder.locator(".order-details")).toBeHidden();
+  await clientToggle.click();
+  await expect(clientOrder.locator(".order-details")).toBeVisible();
 
   await merchantContext.close();
 });

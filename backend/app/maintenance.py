@@ -104,6 +104,21 @@ def purge_orphan_pdfs(
     )
 
 
+def purge_orphan_configurations(retention_days: int | None = None) -> int:
+    days = config.CONFIG_ORPHAN_RETENTION_DAYS if retention_days is None else retention_days
+    if days <= 0:
+        return 0
+    with get_db() as db:
+        cur = db.execute(
+            "DELETE FROM configurations WHERE user_id IS NULL "
+            "AND NOT EXISTS ("
+            "SELECT 1 FROM orders WHERE orders.configuration_id = configurations.id"
+            ") AND created_at < datetime('now', ?)",
+            (f"-{int(days)} days",),
+        )
+        return max(0, cur.rowcount)
+
+
 def _lock_key() -> str:
     return f"{config.REDIS_KEY_PREFIX}maintenance:lock"
 
@@ -146,6 +161,7 @@ def run_maintenance_once() -> None:
     purge_orphan_uploads()
     purge_orphan_pdfs()
     prune_pdf_archives()
+    purge_orphan_configurations()
 
 
 async def maintenance_loop() -> None:

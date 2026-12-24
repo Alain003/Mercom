@@ -88,7 +88,7 @@
     const hint = document.getElementById("google-hint");
     if (!btn) return;
     btn.addEventListener("click", rememberGoogleNext);
-    let enabled = false;
+    let enabled;
     try {
       const data = await API.api("/auth/providers", { auth: false });
       enabled = Boolean(data && data.google);

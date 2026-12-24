@@ -100,7 +100,7 @@ function renderHeader() {
     }
   }
 
-  let account = "";
+  let account;
   if (user) {
     const isMerchant = user.role === "merchant";
     const contact = isMerchant
@@ -173,6 +173,7 @@ function requireAuth(roles) {
 function sanitizeNextUrl(value) {
   const raw = String(value || "").trim();
   if (!raw || raw.length > 512) return "";
+  // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f\\]/.test(raw)) return "";
   if (raw.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(raw)) return "";
   try {

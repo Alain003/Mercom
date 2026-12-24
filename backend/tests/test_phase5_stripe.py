@@ -308,7 +308,6 @@ def test_stripe_checkout_webhook_idempotence_refund(client, users, stripe_env, m
     event = _paid_event(
         "evt_test_paid_1", "cs_test_1", order_id, "deposit", amount_total=100, intent="pi_test_1"
     )
-    payload = json.dumps(event).encode("utf-8")
     bad = _post_webhook(client, event, signature="t=1,v1=deadbeef")
     assert bad.status_code == 400
     wrong_secret = _post_webhook(client, event, secret="whsec_autre")

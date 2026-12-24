@@ -8,8 +8,8 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from cryptography.hazmat.primitives import serialization
-from py_vapid import Vapid
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+from py_vapid import Vapid  # noqa: E402
 
 
 def main() -> None:

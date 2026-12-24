@@ -1440,7 +1440,7 @@ def test_emails_for_created_and_updated_orders(client, ctx, feature_product, mon
     content = message.get_content()
     assert reply in content
     assert "http://testserver/mes-demandes.html?token=" in content
-    assert f"/api/orders/track/" in content and "/pdf" in content
+    assert "/api/orders/track/" in content and "/pdf" in content
 
     sent.clear()
     res = client.patch(

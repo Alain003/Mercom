@@ -16,13 +16,22 @@ Le plan initial reste la référence. Il a été exécuté en 4 phases :
   recherche/tri des images prédéfinies, undo/redo, erreurs WebGL/3D explicites, notifications
   temps réel via SSE avec reconnexion et repli polling.
 - **Phase 4 — Industrialisation** : Dockerfile, docker-compose, workflow GitHub Actions
-  (pytest + syntaxe JS + Playwright), suites E2E Playwright, README et `.env.example` à jour.
+  (Ruff + pytest + syntaxe JS + ESLint + Playwright), suites E2E Playwright, README et
+  `.env.example` à jour.
 
-Validation actuelle : **53 tests pytest passent**, **15 tests Vitest passent**, build Vite OK,
-**3 tests E2E Playwright passent** avec Edge local (`E2E_CHANNEL=msedge`), et **build Docker +
-`docker compose up` validé** (healthcheck, Redis, volume persistant après redémarrage). Le
-téléchargement de Chromium Playwright a été interrompu par timeout réseau ; le fallback Edge
-système a été utilisé. Le push/Stripe sont testés en mode simulé/mocké sans clés réelles.
+Validation actuelle : **57 tests pytest passent**, **Ruff OK**, **15 tests Vitest passent**,
+**ESLint OK**, build Vite OK, **3 tests E2E Playwright passent** avec Edge local
+(`E2E_CHANNEL=msedge`, base de démonstration isolée), et **build Docker + `docker compose up`
+validé** (healthcheck, Redis, volume persistant après redémarrage). Le téléchargement de
+Chromium Playwright a été interrompu par timeout réseau ; le fallback Edge système a été
+utilisé. Le push/Stripe sont testés en mode simulé/mocké sans clés réelles.
+
+Durcissement avant soutenance : retrait de `encrypted.data` du dépôt et ajout au `.gitignore`,
+décrément de stock atomique (plus de course sur les acceptations concurrentes), rate limit et
+purge des configurations anonymes orphelines, `FORWARDED_ALLOW_IPS` explicite pour les rate
+limits derrière reverse proxy, dépendances Python épinglées (`requirements-dev.txt`), Ruff côté
+backend et ESLint côté frontend, tests d'arrondis monétaires et accordéon des cartes de
+demandes couvert en E2E.
 
 ## 2. Plan d'avant à reprendre plus tard — état d'exécution
 

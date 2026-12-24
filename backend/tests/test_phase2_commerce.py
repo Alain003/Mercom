@@ -18,6 +18,7 @@ from sample_glb import build_sample_glb  # noqa: E402
 from app import config, emailer, maintenance, pdf_archive, rate_limit  # noqa: E402
 from app.database import get_db  # noqa: E402
 from app.main import app  # noqa: E402
+from app.routers import orders as orders_router  # noqa: E402
 
 
 class BearerTestClient(TestClient):
@@ -369,7 +370,6 @@ def test_quote_amount_discount_cap_and_public_payment(client, users):
     assert res.status_code == 201, res.text
     order = res.json()
     oid = order["id"]
-    track_token = order["tracking_token"]
     assert order["subtotal"] == 125.0
     assert order["tva_amount"] == 12.5
     assert order["total_price"] == 137.5
@@ -568,6 +568,143 @@ def test_stock_lifecycle_and_refund_on_refusal(client, users, monkeypatch):
     )
     assert refund_notif["type"] == "status_changed"
     assert "Refusée" in refund_notif["title"]
+
+
+def test_stock_decrement_guard_is_atomic(client, users):
+    mt = users["merchant"]
+    ct = users["customer"]
+    product = _create_product(client, mt, nom="Produit Stock Atomique", stock_quantity=2)
+    pid = product["pid"]
+    with get_db() as db:
+        assert orders_router._decrement_stock(db, pid, 3) is False
+        row = db.execute(
+            "SELECT stock_quantity FROM products WHERE id = ?", (pid,)
+        ).fetchone()
+        assert row["stock_quantity"] == 2
+        assert orders_router._decrement_stock(db, pid, 2) is True
+        assert orders_router._decrement_stock(db, pid, 1) is False
+        row = db.execute(
+            "SELECT stock_quantity FROM products WHERE id = ?", (pid,)
+        ).fetchone()
+        assert row["stock_quantity"] == 0
+
+    contested = _create_product(
+        client, mt, nom="Produit Stock Contesté", stock_quantity=2
+    )
+    first = _create_order(
+        client, contested, ct, quantity=2, email="atomic.one@test.fr"
+    ).json()
+    second = _create_order(
+        client, contested, ct, quantity=2, email="atomic.two@test.fr"
+    ).json()
+    res = client.patch(
+        f"/api/orders/{first['id']}/status",
+        json={"status": "accepted"},
+        headers=auth(mt),
+    )
+    assert res.status_code == 200, res.text
+    res = client.patch(
+        f"/api/orders/{second['id']}/status",
+        json={"status": "accepted"},
+        headers=auth(mt),
+    )
+    assert res.status_code == 400
+    assert "Stock insuffisant" in res.json()["detail"]
+    assert client.get(f"/api/products/{contested['pid']}").json()["stock_quantity"] == 0
+
+
+def test_configuration_rate_limit(client, users, monkeypatch):
+    product = _create_product(
+        client, users["merchant"], nom="Produit Rate Config", stock_quantity=None
+    )
+    monkeypatch.setattr(config, "CONFIG_RATE_LIMIT", 1)
+    monkeypatch.setattr(config, "CONFIG_RATE_WINDOW_SECONDS", 60)
+    rate_limit.reset_configuration_rate_limits()
+    try:
+        first = client.post(
+            "/api/configurations",
+            json={"product_id": product["pid"], "selections": {}},
+        )
+        assert first.status_code == 201, first.text
+        second = client.post(
+            "/api/configurations",
+            json={"product_id": product["pid"], "selections": {}},
+        )
+        assert second.status_code == 429
+        assert second.headers.get("Retry-After")
+    finally:
+        rate_limit.reset_configuration_rate_limits()
+
+
+def test_purge_orphan_configurations(client, users):
+    mt = users["merchant"]
+    ct = users["customer"]
+    product = _create_product(
+        client, mt, nom="Produit Purge Configs", stock_quantity=None
+    )
+    pid = product["pid"]
+
+    def new_config(headers=None):
+        res = client.post(
+            "/api/configurations",
+            json={"product_id": pid, "selections": {}},
+            headers=headers or {},
+        )
+        assert res.status_code == 201, res.text
+        return res.json()
+
+    old_orphan = new_config()
+    recent_orphan = new_config()
+    old_ordered = new_config()
+    old_user = new_config(auth(ct))
+
+    order_res = _create_order(
+        client, {"share_code": old_ordered["share_code"]}, ct, email="purge.config@test.fr"
+    )
+    assert order_res.status_code == 201, order_res.text
+
+    with get_db() as db:
+        for share_code in (
+            old_orphan["share_code"],
+            old_ordered["share_code"],
+            old_user["share_code"],
+        ):
+            db.execute(
+                "UPDATE configurations SET created_at = datetime('now', '-40 days') "
+                "WHERE share_code = ?",
+                (share_code,),
+            )
+
+    assert maintenance.purge_orphan_configurations(retention_days=0) == 0
+    assert client.get(f"/api/configurations/{old_orphan['share_code']}").status_code == 200
+
+    removed = maintenance.purge_orphan_configurations(retention_days=30)
+    assert removed == 1
+    assert client.get(f"/api/configurations/{old_orphan['share_code']}").status_code == 404
+    assert client.get(f"/api/configurations/{recent_orphan['share_code']}").status_code == 200
+    assert client.get(f"/api/configurations/{old_ordered['share_code']}").status_code == 200
+    assert client.get(f"/api/configurations/{old_user['share_code']}").status_code == 200
+
+
+def test_money_totals_rounding_stability():
+    totals = orders_router._compute_totals(199.99, 20, "percent", 15)
+    assert totals["subtotal"] == 199.99
+    assert totals["discount_amount"] == 30.0
+    assert totals["tva_amount"] == 34.0
+    assert totals["total_price"] == 203.99
+
+    totals = orders_router._compute_totals(33.33, 20)
+    assert totals["tva_amount"] == 6.67
+    assert totals["total_price"] == 40.0
+
+    totals = orders_router._compute_totals(100, 20, "amount", 500)
+    assert totals["discount_amount"] == 100.0
+    assert totals["tva_amount"] == 0.0
+    assert totals["total_price"] == 0.0
+
+    totals = orders_router._compute_totals(100, 0, "percent", -50)
+    assert totals["discount_amount"] == 0.0
+    assert totals["total_price"] == 100.0
 
 
 def test_quote_update_email_contains_breakdown(client, users, monkeypatch):

@@ -2,10 +2,11 @@ import json
 import math
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .. import config
 from ..database import get_db
+from ..rate_limit import client_ip, enforce_configuration_rate_limit
 from ..schemas import ConfigIn
 from ..security import get_current_user_optional
 
@@ -317,7 +318,12 @@ def _normalize_selection(db, product: dict, slots: list[dict], selections: dict)
 
 
 @router.post("", status_code=201)
-def create_configuration(payload: ConfigIn, user: dict | None = Depends(get_current_user_optional)):
+def create_configuration(
+    payload: ConfigIn,
+    request: Request,
+    user: dict | None = Depends(get_current_user_optional),
+):
+    enforce_configuration_rate_limit(client_ip(request))
     with get_db() as db:
         row = db.execute(
             "SELECT p.*, u.nom AS merchant_nom FROM products p "

@@ -7,7 +7,7 @@ on:
 
 jobs:
   backend:
-    name: Tests backend (pytest)
+    name: Qualité et tests backend (Ruff + pytest)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,9 +15,13 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
       - name: Installer les dépendances
-        run: pip install -r backend/requirements.txt
+        run: pip install -r backend/requirements-dev.txt
+      - name: Lancer Ruff
+        run: ruff check backend
       - name: Lancer pytest
         run: pytest backend/tests -q
 
@@ -40,7 +44,7 @@ jobs:
           done
 
   frontend:
-    name: Frontend (Vitest + build Vite)
+    name: Frontend (ESLint + Vitest + build Vite)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,6 +56,9 @@ jobs:
       - name: Installer les dépendances
         working-directory: frontend
         run: npm ci --no-audit --no-fund
+      - name: Lancer ESLint
+        working-directory: frontend
+        run: npm run lint
       - name: Lancer Vitest
         working-directory: frontend
         run: npm test

@@ -814,7 +814,7 @@ async function applyAllToViewer() {
 
 function slotHtml(slot) {
   const selection = selections.get(slot.id) || {};
-  let body = "";
+  let body;
 
   if (slot.slot_type === "color") {
     const current = selectedOption(slot);
@@ -1981,7 +1981,6 @@ function bindControls() {
     event.preventDefault();
     const before = snapshotSelections();
     let moved = false;
-    const activeIndex = activeLayerIndex(selection);
     const t = imageTransformOf(selection);
     const start = {
       x: event.clientX,

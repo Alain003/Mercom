@@ -11,11 +11,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from sample_glb import build_sample_glb
+
 from app import config
 from app.database import get_db, init_db
 from app.glb import list_materials
 from app.security import hash_password
-from sample_glb import build_sample_glb
 
 MERCHANT_EMAIL = "demo@forma3d.fr"
 MERCHANT_PASSWORD = "demo1234"

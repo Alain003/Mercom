@@ -116,6 +116,9 @@ ORDER_RATE_LIMIT = int(os.environ.get("ORDER_RATE_LIMIT", "10"))
 ORDER_RATE_WINDOW_SECONDS = int(os.environ.get("ORDER_RATE_WINDOW_SECONDS", "600"))
 UPLOAD_RATE_LIMIT = int(os.environ.get("UPLOAD_RATE_LIMIT", "30"))
 UPLOAD_RATE_WINDOW_SECONDS = int(os.environ.get("UPLOAD_RATE_WINDOW_SECONDS", "600"))
+CONFIG_RATE_LIMIT = int(os.environ.get("CONFIG_RATE_LIMIT", "30"))
+CONFIG_RATE_WINDOW_SECONDS = int(os.environ.get("CONFIG_RATE_WINDOW_SECONDS", "600"))
+CONFIG_ORPHAN_RETENTION_DAYS = int(os.environ.get("CONFIG_ORPHAN_RETENTION_DAYS", "30"))
 ALLOW_MERCHANT_SELF_REGISTER = os.environ.get(
     "ALLOW_MERCHANT_SELF_REGISTER", "0"
 ).strip().lower() in ("1", "true", "yes", "on")

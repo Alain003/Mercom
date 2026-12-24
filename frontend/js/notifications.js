@@ -208,7 +208,7 @@
   function renderPanel() {
     const panel = document.getElementById("notif-panel");
     if (!panel) return;
-    let items = "";
+    let items;
     if (state.loading) {
       items = '<div class="notif-empty">Chargement…</div>';
     } else if (!state.items.length) {

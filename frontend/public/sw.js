@@ -1,8 +1,8 @@
 self.addEventListener("push", (event) => {
-  let data = {};
+  let data;
   try {
     data = event.data ? event.data.json() : {};
-  } catch (err) {
+  } catch {
     data = { title: "Forma3D", body: event.data ? event.data.text() : "" };
   }
   const title = data.title || "Forma3D";

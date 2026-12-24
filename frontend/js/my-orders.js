@@ -3,6 +3,7 @@
   const subtitle = document.getElementById("my-orders-sub");
   const esc = Layout.escapeHtml;
   const price = Layout.formatPrice;
+  const toast = (message, type) => window.Layout.toast(message, type);
   const token = (new URLSearchParams(window.location.search).get("token") || "").trim();
   const publicMode = Boolean(token);
   const user = API.getUser();
@@ -10,6 +11,8 @@
     paymentMode: "simulated",
     paymentConfigured: true,
     currency: "MGA",
+    expandedIds: new Set(),
+    collapsedIds: new Set(),
   };
 
   async function loadPaymentConfig() {
@@ -136,15 +139,15 @@
     return html + meta;
   }
 
-  function paymentActionsHtml(o) {
+  function paymentInfo(o) {
     const paymentStatus = o.payment_status || "unpaid";
-    if (!["accepted", "completed"].includes(o.status)) return "";
-    if (!["unpaid", "deposit_paid"].includes(paymentStatus)) return "";
+    if (!["accepted", "completed"].includes(o.status)) return null;
+    if (!["unpaid", "deposit_paid"].includes(paymentStatus)) return null;
     const due = Number(o.amount_due || 0);
-    if (due <= 0) return "";
+    if (due <= 0) return null;
     const hasDeposit = Number(o.deposit_amount || 0) > 0;
     let kind = "balance";
-    let label = "";
+    let label;
     if (hasDeposit && paymentStatus === "unpaid") {
       kind = "deposit";
       label = "Payer l'acompte (" + price(due) + ")";
@@ -153,20 +156,58 @@
     } else {
       label = "Payer le total (" + price(due) + ")";
     }
+    return { kind, label, due };
+  }
+
+  function paymentActionHtml(o) {
+    const info = paymentInfo(o);
+    if (!info) return "";
+    return (
+      '<button class="btn btn-primary btn-sm pay-order-btn" type="button" data-order-id="' + o.id +
+      '" data-payment-kind="' + info.kind + '" data-payment-amount="' + info.due + '">' +
+      esc(info.label) + "</button>"
+    );
+  }
+
+  function paymentNoteHtml(o) {
+    if (!paymentInfo(o)) return "";
     const isStripe = state.paymentMode === "stripe";
     const note = !isStripe
       ? "Paiement simulé — aucun débit réel ne sera effectué."
       : state.paymentConfigured
         ? "Paiement sécurisé par Stripe — vous serez redirigé vers la page de paiement."
         : "Paiement Stripe non configuré côté serveur.";
-    return (
-      '<button class="btn btn-primary btn-sm pay-order-btn" type="button" data-order-id="' + o.id +
-      '" data-payment-kind="' + kind + '" data-payment-amount="' + due + '">' + esc(label) + "</button>" +
-      '<p class="simulated-payment-note">' + esc(note) + "</p>"
-    );
+    return '<p class="simulated-payment-note">' + esc(note) + "</p>";
+  }
+
+  function hashTargetId() {
+    const hash = window.location.hash;
+    return hash.startsWith("#order-") ? hash.slice("#order-".length) : "";
+  }
+
+  function isOrderOpen(o) {
+    const id = String(o.id);
+    if (state.expandedIds.has(id)) return true;
+    if (state.collapsedIds.has(id)) return false;
+    return publicMode || Boolean(paymentInfo(o)) || hashTargetId() === id;
+  }
+
+  function setOrderOpen(card, toggle, id, open) {
+    if (open) {
+      state.collapsedIds.delete(id);
+      state.expandedIds.add(id);
+    } else {
+      state.expandedIds.delete(id);
+      state.collapsedIds.add(id);
+    }
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    card.classList.toggle("is-open", open);
+    const details = card.querySelector(".order-details");
+    if (details) details.hidden = !open;
   }
 
   function renderOrder(o) {
+    const open = isOrderOpen(o);
     const preview = o.preview_url
       ? '<a class="order-preview" href="' + esc(o.preview_url) +
         '" target="_blank" rel="noopener" title="Ouvrir l\'aperçu 3D">' +
@@ -194,19 +235,26 @@
     const message = o.message
       ? '<div class="order-message">' + esc(o.message) + "</div>"
       : "";
-    const paymentActions = paymentActionsHtml(o);
     return (
-      '<article class="order-card client-order-card" id="order-' + o.id + '" data-order-id="' + o.id + '">' +
-      '<div class="order-head"><div>' +
-      '<div class="order-client">Demande n°' + o.id + " · " + esc(o.product_nom) + "</div>" +
-      '<div class="order-sub">Envoyée le ' + Layout.formatDate(o.created_at) + updated +
+      '<article class="order-card client-order-card' + (open ? " is-open" : "") +
+      '" id="order-' + o.id + '" data-order-id="' + o.id + '">' +
+      '<button class="order-summary" type="button" data-order-toggle="' + o.id +
+      '" aria-expanded="' + (open ? "true" : "false") + '" aria-controls="order-details-' +
+      o.id + '">' +
+      '<span class="order-summary-main">' +
+      '<span class="order-client">Demande n°' + o.id + " · " + esc(o.product_nom) + "</span>" +
+      '<span class="order-sub">Envoyée le ' + Layout.formatDate(o.created_at) + updated +
       (o.merchant_nom ? " · Commerçant : <b>" + esc(o.merchant_nom) + "</b>" : "") +
-      "</div></div>" +
-      '<div class="order-badges">' +
+      "</span></span>" +
+      '<span class="order-badges">' +
       '<span class="badge ' + (STATUS_BADGES[o.status] || "") + '">' +
       (STATUS_LABELS[o.status] || o.status) + "</span>" +
       '<span class="badge ' + (Layout.PAYMENT_STATUS_BADGES[o.payment_status] || "") + '">' +
-      esc(Layout.paymentStatusLabel(o.payment_status)) + "</span></div></div>" +
+      esc(Layout.paymentStatusLabel(o.payment_status)) + "</span></span>" +
+      '<span class="order-summary-total">' + price(o.total_price) + "<small>Total TTC</small></span>" +
+      '<span class="order-chevron" aria-hidden="true">▾</span>' +
+      "</button>" +
+      '<div class="order-details" id="order-details-' + o.id + '"' + (open ? "" : " hidden") + ">" +
       '<div class="order-body"><div>' +
       preview +
       '<div class="product-meta"><span>Quantité : <b>' + o.quantity + "</b></span><span>·</span>" +
@@ -219,7 +267,10 @@
       financialBreakdownHtml(o) +
       "</div></div>" +
       reply +
-      '<div class="client-order-actions">' + paymentActions + pdfAction + configAction + "</div>" +
+      '<div class="client-order-actions">' +
+      '<div class="client-order-buttons">' + paymentActionHtml(o) + pdfAction + configAction + "</div>" +
+      paymentNoteHtml(o) +
+      "</div></div>" +
       "</article>"
     );
   }
@@ -228,7 +279,12 @@
     const hash = window.location.hash;
     if (!hash.startsWith("#order-")) return;
     const target = document.getElementById(hash.slice(1));
-    if (target) setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
+    if (!target) return;
+    const toggle = target.querySelector("[data-order-toggle]");
+    if (toggle && toggle.getAttribute("aria-expanded") !== "true") {
+      setOrderOpen(target, toggle, toggle.dataset.orderToggle, true);
+    }
+    setTimeout(() => target.scrollIntoView({ behavior: "smooth", block: "center" }), 50);
   }
 
   function renderList(orders) {
@@ -273,6 +329,15 @@
   }
 
   content.addEventListener("click", async (event) => {
+    const toggle = event.target.closest("[data-order-toggle]");
+    if (toggle) {
+      const card = toggle.closest(".client-order-card");
+      if (card) {
+        const open = toggle.getAttribute("aria-expanded") !== "true";
+        setOrderOpen(card, toggle, toggle.dataset.orderToggle, open);
+      }
+      return;
+    }
     const payBtn = event.target.closest(".pay-order-btn");
     if (payBtn) {
       const orderId = payBtn.dataset.orderId;

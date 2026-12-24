@@ -3086,20 +3086,181 @@ a.notif-item:hover {
 
 .client-orders {
   display: grid;
-  gap: 14px;
+  gap: 12px;
 }
 
 .client-order-card {
   margin-bottom: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.order-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.order-summary:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.order-summary:focus-visible {
+  outline: 2px solid var(--accent-2);
+  outline-offset: -2px;
+}
+
+.order-summary-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.order-summary .order-client,
+.order-summary .order-sub {
+  display: block;
+}
+
+.order-summary .order-client {
+  overflow-wrap: anywhere;
+}
+
+.order-summary .order-badges {
+  flex-wrap: nowrap;
+}
+
+.order-summary-total {
+  font-size: 0.98rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.order-summary-total small {
+  display: block;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+
+.order-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  color: var(--muted);
+  transition: transform 0.18s ease, color 0.18s ease;
+}
+
+.order-card.is-open .order-chevron {
+  transform: rotate(180deg);
+  color: var(--text-soft);
+}
+
+.order-details {
+  padding: 14px 16px 16px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.order-details[hidden] {
+  display: none;
+}
+
+.client-order-card .order-body {
+  gap: 16px;
+}
+
+.client-order-card .order-preview {
+  width: min(100%, 200px);
+  margin-bottom: 8px;
+}
+
+.client-order-card .order-side {
+  gap: 10px;
+}
+
+.client-order-card .order-breakdown {
+  margin-top: 0;
+  padding: 9px 11px;
+}
+
+.client-order-card .order-reply,
+.client-order-card .client-order-actions {
+  margin-top: 14px;
+}
+
+.client-order-card .order-message {
+  margin-top: 8px;
 }
 
 .client-order-actions {
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.client-order-buttons {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-soft);
+  align-items: center;
+}
+
+/* ---------- Demandes côté commerçant ---------- */
+.merchant-order-card {
+  padding: 0;
+  overflow: hidden;
+}
+
+.merchant-order-card .order-body {
+  gap: 16px;
+}
+
+.merchant-order-card .order-preview {
+  width: min(100%, 200px);
+  margin-bottom: 8px;
+}
+
+.merchant-order-card .order-side {
+  gap: 10px;
+}
+
+.merchant-order-card .order-breakdown {
+  margin-top: 0;
+  padding: 9px 11px;
+}
+
+.merchant-order-card .order-message {
+  margin-top: 8px;
+}
+
+.merchant-order-card .order-actions {
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 14px;
+}
+
+.order-status-field {
+  margin: 0;
+  max-width: none;
+}
+
+.order-status-field .input {
+  width: 100%;
+  padding: 8px 30px 8px 10px;
+  font-size: 0.84rem;
 }
 
 .quote-actions {
@@ -3289,10 +3450,6 @@ a.notif-item:hover {
   line-height: 1.4;
 }
 
-.client-order-actions .simulated-payment-note {
-  flex-basis: 100%;
-}
-
 .client-order-actions .pay-order-btn {
   min-width: 170px;
 }
@@ -3308,5 +3465,57 @@ a.notif-item:hover {
 
   .order-badges {
     justify-content: flex-start;
+  }
+
+  .order-summary {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px 10px;
+    padding: 12px 14px;
+  }
+
+  .order-summary-main {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .order-chevron {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .order-summary .order-badges {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .order-summary-total {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    text-align: left;
+  }
+
+  .order-details {
+    padding: 12px 14px 14px;
+  }
+
+  .client-order-buttons {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .client-order-buttons .btn {
+    width: 100%;
+  }
+
+  .client-order-card .order-side,
+  .merchant-order-card .order-side {
+    justify-items: start;
+    text-align: left;
+  }
+
+  .client-order-card .order-breakdown,
+  .merchant-order-card .order-breakdown {
+    width: 100%;
+    min-width: 0;
   }
 }

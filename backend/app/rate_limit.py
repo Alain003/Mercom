@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 _order_windows: dict[str, deque[float]] = {}
 _upload_windows: dict[str, deque[float]] = {}
+_configuration_windows: dict[str, deque[float]] = {}
 _login_windows: dict[str, deque[float]] = {}
 _register_windows: dict[str, deque[float]] = {}
 _password_reset_windows: dict[str, deque[float]] = {}
@@ -146,6 +147,17 @@ def enforce_upload_rate_limit(ip: str) -> None:
     )
 
 
+def enforce_configuration_rate_limit(ip: str) -> None:
+    _enforce(
+        _configuration_windows,
+        "configuration",
+        ip,
+        config.CONFIG_RATE_LIMIT,
+        config.CONFIG_RATE_WINDOW_SECONDS,
+        "Trop de configurations enregistrées. Réessayez dans quelques minutes.",
+    )
+
+
 def enforce_login_rate_limit(ip: str, email: str) -> None:
     key = f"{ip}|{email.strip().lower()}"
     _enforce(
@@ -209,6 +221,12 @@ def reset_upload_rate_limits() -> None:
     with _lock:
         _upload_windows.clear()
     _clear_redis_bucket("upload")
+
+
+def reset_configuration_rate_limits() -> None:
+    with _lock:
+        _configuration_windows.clear()
+    _clear_redis_bucket("configuration")
 
 
 def reset_auth_rate_limits() -> None:

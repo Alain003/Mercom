@@ -10,7 +10,7 @@ remise / acompte et paiement simulé ou en ligne (Stripe), et de suivre leurs de
 - **Frontend** : HTML / CSS / JavaScript vanilla + **Three.js vendorisé** (`frontend/vendor/`), build **Vite**
 - **Temps réel** : Server-Sent Events (SSE) — mémoire locale ou Redis pub/sub multi-instances
 - **Paiement & Push** : paiement simulé (démo) ou **Stripe Checkout** + webhooks signés ; **Web Push** VAPID
-- **Tests** : pytest (API/backend, 53 tests) + Vitest (15 tests JS) + Playwright (E2E, exécuté en CI)
+- **Tests & qualité** : pytest (API/backend, 57 tests) + Ruff + Vitest (15 tests JS) + ESLint + Playwright (E2E, exécuté en CI)
 - **Conteneurisation / CI** : Dockerfile, docker-compose (application + Redis), GitHub Actions
 - **UI** : français, thème sombre, responsive, devise MGA
 
@@ -25,7 +25,7 @@ remise / acompte et paiement simulé ou en ligne (Stripe), et de suivre leurs de
 | Connexion Google | OAuth 2.0 côté serveur, réservée aux comptes **clients** : création automatique ou liaison à un compte client de même e-mail. Un compte commerçant ne peut pas se connecter via Google. |
 | Sécurité HTTP | Cookies `httpOnly`, vérification d'origine sur les méthodes mutantes lorsque le cookie de session est présent (anti-CSRF), en-têtes `nosniff` / `DENY` / `Referrer-Policy` / `Permissions-Policy`, CORS configurable, limitation de débit par IP (connexion, inscription, reset, uploads, devis). |
 | Produits | CRUD côté commerçant, brouillon / publié, prix de base HT, **TVA par produit** (0 % par défaut), **stock nullable** (`NULL` = illimité), catégorie, description. Catalogue public avec recherche. |
-| Espace commerçant | Onglets **Produits** (liste, création / édition, modèle 3D, surfaces, TVA, stock, images prédéfinies en vignettes) et **Demandes de devis** (recherche, filtre, export CSV, réponse, devis/remise/acompte, statut, paiement simulé/Stripe, PDF). |
+| Espace commerçant | Onglets **Produits** (liste, création / édition, modèle 3D, surfaces, TVA, stock, images prédéfinies en vignettes) et **Demandes de devis** (cartes repliables avec statut, paiement et total TTC en en-tête, recherche, filtre, export CSV, réponse, devis/remise/acompte, statut, paiement simulé/Stripe, PDF ; ouverture directe via `#order-id`). |
 | Modèle 3D | Import `.glb` (50 Mo max), détection des **matériaux nommés** par parseur GLB maison (`backend/app/glb.py`). |
 | Surfaces personnalisables | Par matériau : **Couleur**, **Finition** ou **Image client**. Projection configurable : automatique, UV du modèle, dessus, dôme, face, côté. |
 | Calques d'images | Jusqu'à **4 calques superposables** (`MAX_IMAGE_LAYERS`) sur une même surface, prédéfinis ou importés, avec opacité, zoom, déplacement, rotation, miroir, modes Ajuster / Remplir, **modes de fusion avancés** (multiplier, screen, overlay, etc.), réorganisation (dessus / dessous), retrait calque par calque. Le supplément image est facturé **une seule fois par surface**, quel que soit le nombre de calques. |
@@ -40,10 +40,10 @@ remise / acompte et paiement simulé ou en ligne (Stripe), et de suivre leurs de
 | Devis PDF / CSV | PDF ReportLab enrichi (configuration, remise, TVA, acompte, paiement, réponse), accès propriétaire commerçant / client ou lien de suivi signé. **Archivage versionné** des PDF sur disque (`order_pdf_archives`) avec hash SHA-256, en-têtes `X-PDF-Version` / `X-PDF-SHA256`, purge selon rétention. Export CSV UTF-8 sécurisé contre les formules. |
 | Notifications | Cloche in-app avec **SSE** (`/api/notifications/stream`) : snapshot initial `sync`, événements `notification` en direct, heartbeat, reconnexion automatique, repli sur polling 60 s. Publication après commit DB. E-mails SMTP optionnels et **Web Push** (service worker + abonnements VAPID). |
 | Web Push | Abonnement navigateur par utilisateur (jusqu'à `MAX_PUSH_SUBSCRIPTIONS_PER_USER`), endpoint HTTPS, clés VAPID générées localement en développement ou fournies par `.env` en production, envoi en tâche de fond après notifications (commande, devis, statut, paiement), test depuis le panneau notifications. |
-| Suivi client | Page « Mes demandes » (compte client) ou lien public signé `mes-demandes.html?token=…` sans données personnelles sensibles ; paiement simulé ou redirection Stripe Checkout, retour `payment=success|cancel`, téléchargement PDF. |
+| Suivi client | Page « Mes demandes » (compte client) ou lien public signé `mes-demandes.html?token=…` sans données personnelles sensibles ; cartes repliables (total TTC, statut et paiement en en-tête) ; paiement simulé ou redirection Stripe Checkout, retour `payment=success|cancel`, téléchargement PDF. |
 | Multi-instances | Optionnel avec `REDIS_URL` : broker SSE Redis pub/sub, rate limits atomiques (script Lua Redis), verrou de maintenance partagé, migrations SQLite `BEGIN IMMEDIATE`. Sans Redis : repli mémoire (mono-processus). |
-| Maintenance & sauvegarde | Purge périodique des aperçus / images orphelins et PDF orphelins, rétention des archives PDF, script de sauvegarde SQLite cohérente (`backend/scripts/backup_db.py`). |
-| Déploiement | Dockerfile multi-stage (build Vite + runtime Python non-root) avec healthcheck `/api/health`, `docker-compose.yml` avec service Redis et volume de données persistant, workflow GitHub Actions (pytest, syntaxe JS, Vitest + build Vite, E2E Playwright). |
+| Maintenance & sauvegarde | Purge périodique des aperçus / images orphelins, PDF orphelins et configurations anonymes orphelines (sans commande, `CONFIG_ORPHAN_RETENTION_DAYS`), rétention des archives PDF, script de sauvegarde SQLite cohérente (`backend/scripts/backup_db.py`). |
+| Déploiement | Dockerfile multi-stage (build Vite + runtime Python non-root) avec healthcheck `/api/health`, `docker-compose.yml` avec service Redis et volume de données persistant, workflow GitHub Actions (Ruff + pytest, syntaxe JS, ESLint + Vitest + build Vite, E2E Playwright). |
 
 ---
 
@@ -67,7 +67,7 @@ Projet_licence/
 │   │   ├── glb.py               # parseur GLB (matériaux / maillages)
 │   │   ├── order_pdf.py         # génération des PDF
 │   │   ├── rate_limit.py        # limitation de débit (mémoire ou Redis Lua)
-│   │   ├── maintenance.py       # purge des fichiers orphelins + verrou Redis
+│   │   ├── maintenance.py       # purge des fichiers/configurations orphelins + verrou Redis
 │   │   ├── schemas.py           # modèles Pydantic
 │   │   └── routers/
 │   │       ├── auth.py          # comptes, reset, Google
@@ -93,7 +93,9 @@ Projet_licence/
 │   │   ├── test_phase4_push.py
 │   │   ├── test_phase5_stripe.py
 │   │   └── test_phase6_redis.py
-│   └── requirements.txt
+│   ├── requirements.txt         # dépendances runtime épinglées
+│   ├── requirements-dev.txt     # + pytest et ruff
+│   ├── pyproject.toml           # configuration Ruff
 ├── frontend/
 │   ├── index.html               # catalogue public
 │   ├── login.html / register.html / mot-de-passe-oublie.html / reinitialiser-mot-de-passe.html
@@ -106,6 +108,7 @@ Projet_licence/
 │   ├── vendor/three/            # Three.js r170 + addons vendorisés
 │   ├── tests/                   # tests Vitest (image-transform, blend-modes)
 │   ├── package.json / vite.config.js
+│   ├── eslint.config.js         # configuration ESLint
 │   └── js/
 │       ├── api.js               # wrapper fetch + session + téléchargements
 │       ├── layout.js            # en-tête, navigation, toasts, formatage
@@ -124,7 +127,7 @@ Projet_licence/
 │   ├── package.json
 │   ├── playwright.config.js
 │   └── tests/                   # catalogue/auth, compte, configurateur/devis/SSE
-├── .github/workflows/ci.yml     # pytest + syntaxe JS + Vitest/build + Playwright
+├── .github/workflows/ci.yml     # Ruff/pytest + syntaxe JS + ESLint/Vitest/build + Playwright
 ├── Dockerfile
 ├── docker-compose.yml           # forma3d + redis + volumes persistants
 ├── .dockerignore
@@ -143,9 +146,10 @@ Les données locales (base `app.db`, modèles, images, aperçus, sauvegardes) so
 Prérequis : Python 3.11+ (testé avec Python 3.14) et un navigateur récent avec WebGL.
 
 ```powershell
-# 1. Environnement virtuel + dépendances
+# 1. Environnement virtuel + dépendances (runtime + outils de test/lint)
+#    pour l'exécution seule : -r backend\requirements.txt
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt
 
 # 2. Configuration
 Copy-Item .env.example .env
@@ -186,7 +190,7 @@ Toutes les variables sont documentées dans `.env.example`. Les principales :
   production** (le démarrage échoue).
 - `FORMA_DATA_DIR` : dossier de données (défaut `backend/data`).
 - `JWT_EXPIRE_MINUTES`, `AUTH_COOKIE_NAME`, `CORS_ORIGINS`, `FRONTEND_URL`.
-- Limites de débit : `LOGIN_*`, `REGISTER_*`, `PASSWORD_RESET_*`, `ORDER_*`, `UPLOAD_*`.
+- Limites de débit : `LOGIN_*`, `REGISTER_*`, `PASSWORD_RESET_*`, `ORDER_*`, `UPLOAD_*`, `CONFIG_*`.
 - `MAX_IMAGE_LAYERS` (défaut 4), `SSE_HEARTBEAT_SECONDS` (défaut 15).
 - Google : `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`.
 - SMTP : `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
@@ -199,7 +203,12 @@ Toutes les variables sont documentées dans `.env.example`. Les principales :
 - Archivage PDF : `PDF_ARCHIVE_MAX_VERSIONS`, `PDF_ARCHIVE_RETENTION_DAYS`.
 - Multi-instances : `REDIS_URL` (vide = mode mémoire mono-processus), `REDIS_KEY_PREFIX`,
   `REDIS_SOCKET_TIMEOUT_SECONDS`, `MAINTENANCE_LOCK_TTL_SECONDS`.
-- Maintenance : `PREVIEW_ORPHAN_GRACE_SECONDS`, `MAINTENANCE_INTERVAL_SECONDS`.
+- Maintenance : `PREVIEW_ORPHAN_GRACE_SECONDS`, `MAINTENANCE_INTERVAL_SECONDS`,
+  `CONFIG_ORPHAN_RETENTION_DAYS`.
+- Reverse proxy : `FORWARDED_ALLOW_IPS` (IP du proxy de confiance pour `X-Forwarded-For` ;
+  `127.0.0.1` par défaut, ne pas utiliser `*` si l'application est exposée directement). Variable
+  lue par Uvicorn au démarrage : en local, la définir dans l'environnement du processus (ou via
+  `--forwarded-allow-ips`) ; Docker Compose la transmet via `env_file`.
 
 **Réinitialisation de mot de passe** : sans SMTP en développement, le lien est journalisé dans
 les logs du serveur ; avec SMTP, il est envoyé par e-mail. La réponse HTTP reste générique.
@@ -304,7 +313,8 @@ Ouvrir <http://127.0.0.1:8000>. Port hôte modifiable avec `FORMA_PORT`. Vérifi
 
 Pour la production : placer l'application derrière un reverse proxy HTTPS, définir
 `APP_ENV=production`, une `SECRET_KEY` forte (32+ caractères), `COOKIE_SECURE=true`,
-`ALLOW_BEARER_AUTH=0`, et `FRONTEND_URL` / `CORS_ORIGINS` si nécessaire. Sauvegarde depuis le
+`ALLOW_BEARER_AUTH=0`, `FORWARDED_ALLOW_IPS` avec l'IP du proxy (les rate limits par IP en
+dépendent), et `FRONTEND_URL` / `CORS_ORIGINS` si nécessaire. Sauvegarde depuis le
 conteneur :
 
 ```powershell
@@ -400,31 +410,34 @@ Routes préfixées par `/api` (documentation complète sur `/api/docs`).
 
 ## Tests
 
-### Tests backend (pytest)
+### Tests backend (Ruff + pytest)
 
 ```powershell
+.\.venv\Scripts\ruff.exe check backend
 .\.venv\Scripts\python.exe -m pytest backend\tests -q
 ```
 
-État actuel : **53 tests passent** (base temporaire `FORMA_DATA_DIR`, SMTP désactivé, Redis non
-connecté et testé par adaptateurs simulés, rate limits élevés). Couverture principale :
+État actuel : **Ruff OK**, **57 tests passent** (base temporaire `FORMA_DATA_DIR`, SMTP désactivé,
+Redis non connecté et testé par adaptateurs simulés, rate limits élevés). Couverture principale :
 
 - authentification, rôles, cookie httpOnly, anti-CSRF, rate limits, reset / changement de mot de
   passe, OAuth Google simulé, configuration de production ;
 - produits, upload GLB / images, presets, prix serveur, calques (max 4, validation, prix unique,
   transformations et opacités bornées, modes de fusion, compatibilité ancien format) ;
-- devis, stock, TVA, remises, acomptes, paiements simulés, remboursements, notifications,
-  SSE (snapshot, événement live, heartbeat, broker), PDF, CSV, suivi signé, purge, sauvegarde ;
+- devis, stock (décrément atomique), TVA, remises, acomptes, arrondis monétaires, paiements
+  simulés, remboursements, notifications, SSE (snapshot, événement live, heartbeat, broker),
+  PDF, CSV, suivi signé, purge des fichiers et des configurations anonymes, sauvegarde ;
 - archivage PDF versionné et purge, Web Push (config, validation, dispatch simulé, création de
   commande), Stripe (config, checkout, webhook signé idempotent, réconciliation, remboursement) ;
 - adaptateurs Redis : publication/consommation SSE, repli local en erreur, rate limit Lua,
   verrou de maintenance, transaction `BEGIN IMMEDIATE` des migrations.
 
-Tests frontend unitaires (Vitest) :
+Tests frontend unitaires (ESLint + Vitest) :
 
 ```powershell
 Set-Location frontend
 npm ci --no-audit --no-fund
+npm run lint
 npm test
 npm run build
 ```
@@ -433,7 +446,7 @@ npm run build
 
 Les tests E2E sont dans `e2e/tests/` : catalogue et rôles, inscription / changement de mot de
 passe / reset, configurateur multi-calques + undo/redo + modes de fusion + export GLB + devis +
-SSE notification commerçant + PDF + suivi client.
+SSE notification commerçant + PDF + suivi client + cartes de demandes repliables.
 
 ```powershell
 # Terminal 1 : données de démo + serveur (frontend/dist construit)
@@ -454,9 +467,9 @@ $env:E2E_CHANNEL = "msedge"; npx playwright test
 
 `.github/workflows/ci.yml` s'exécute sur `push` (`main`, `master`) et `pull_request` :
 
-1. **backend** : installation des dépendances Python + `pytest backend/tests -q` ;
+1. **backend** : installation de `requirements-dev.txt` + `ruff check backend` + `pytest backend/tests -q` ;
 2. **js-syntax** : `node --check` sur tous les scripts frontend (modules ESM et `public/sw.js`) ;
-3. **frontend** : `npm ci`, `npm test` (Vitest) et `npm run build` (Vite) ;
+3. **frontend** : `npm ci`, `npm run lint` (ESLint), `npm test` (Vitest) et `npm run build` (Vite) ;
 4. **e2e** : `seed_demo.py`, démarrage d'uvicorn sur `127.0.0.1:8000`, build Vite, installation de
    Chromium et exécution de Playwright ; le rapport et les captures sont conservés en artefact en
    cas d'échec.
@@ -484,16 +497,19 @@ $env:E2E_CHANNEL = "msedge"; npx playwright test
   vérifiées en base, bornes de transformation (`zoom` 0,5–6, offsets ±0,5, rotation ±180),
   opacité 0–1, max 4 calques, supplément image facturé une fois par surface.
 - **Commandes** : montants HT / TVA / remise / acompte / TTC recalculés en base ; snapshots
-  conservés ; stock et paiements contrôlés dans la même transaction ; journal de paiements
-  simulés et sessions Stripe (`payment_sessions`).
+  conservés ; stock décrémenté par un `UPDATE` conditionnel atomique (pas de stock négatif en
+  cas d'acceptations concurrentes) ; paiements contrôlés en base ; journal de paiements simulés
+  et sessions Stripe (`payment_sessions`).
 - **Stripe** : signature de webhook vérifiée (HMAC `t/v1`, tolérance configurable), idempotence
   par `payment_events.event_id`, vérification du montant/devise et de la session avant crédit,
   clés secrètes jamais exposées au frontend, remboursements déclenchés côté serveur.
 - **Web Push** : clés VAPID privées stockées hors statique (fichier `DATA_DIR` ou `.env`), endpoints
   d'abonnement validés HTTPS, clés `p256dh`/`auth` bornées, abonnements limités par utilisateur,
   payload sans données sensibles.
-- **Anti-spam** : honeypot, rate limit par IP (`429` + `Retry-After`), en mémoire ou Redis Lua
-  atomique, export CSV protégé contre l'injection de formules.
+- **Anti-spam** : honeypot, rate limit par IP (`429` + `Retry-After`) sur la connexion,
+  l'inscription, le reset, les demandes, les uploads et les configurations, en mémoire ou Redis
+  Lua atomique ; purge des configurations anonymes orphelines ; export CSV protégé contre
+  l'injection de formules.
 - **Notifications** : diffusion aux seuls destinataires authentifiés ; SSE avec heartbeat,
   publication après commit DB, broker mémoire ou Redis pub/sub ; repli local si Redis tombe.
 - **Fichiers** : purge périodique des fichiers orphelins (aperçus, images, presets, PDF), rétention
@@ -504,6 +520,14 @@ $env:E2E_CHANNEL = "msedge"; npx playwright test
 
 ## Limites connues et perspectives
 
+- **Montants en flottants** : stockés en `REAL` et arrondis à 2 décimales à chaque étape ;
+  acceptable pour la devise zéro-décimale MGA et couvert par des tests d'arrondis, mais des
+  entiers / `Decimal` seraient plus robustes pour une devise à décimales.
+- **Configurations anonymes** : celles sans commande sont purgées après
+  `CONFIG_ORPHAN_RETENTION_DAYS` (30 jours par défaut, `0` désactive) ; un ancien lien de partage
+  non converti peut donc expirer.
+- **Rate limits derrière proxy** : `FORWARDED_ALLOW_IPS` doit contenir l'IP du reverse proxy de
+  confiance ; `*` est déconseillé car il permet de falsifier `X-Forwarded-For`.
 - Le **mode simulé** reste le défaut de démonstration ; le mode Stripe réel nécessite des clés,
   un webhook accessible publiquement et des montants en devise zéro-décimale (`mga` arrondi à
   l'unité). Les tests locaux Stripe et Web Push sont simulés/mockés.
