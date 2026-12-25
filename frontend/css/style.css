@@ -3519,3 +3519,254 @@ a.notif-item:hover {
     min-width: 0;
   }
 }
+
+/* ---------- Produits simples ---------- */
+.product-art.is-simple {
+  background: #0b1219;
+  perspective: none;
+}
+
+.product-art.is-simple::after {
+  display: none;
+}
+
+.product-art.is-simple .product-thumb {
+  object-fit: cover;
+}
+
+.media-placeholder {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.product-page {
+  padding-top: 22px;
+  padding-bottom: 48px;
+}
+
+.product-page-top {
+  margin-bottom: 16px;
+}
+
+.simple-product {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(340px, 0.85fr);
+  gap: 22px;
+  align-items: start;
+}
+
+.simple-gallery {
+  display: grid;
+  gap: 12px;
+}
+
+.simple-stage {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: #0b1219;
+}
+
+.simple-stage-media {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #080e15;
+}
+
+.simple-no-media {
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.simple-thumbs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
+  gap: 10px;
+}
+
+.simple-thumb {
+  position: relative;
+  min-width: 0;
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #0b1219;
+  cursor: pointer;
+}
+
+.simple-thumb img,
+.simple-thumb video {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.simple-thumb.is-active {
+  border-color: var(--accent-2);
+  box-shadow: 0 0 0 2px rgba(79, 140, 255, 0.25);
+}
+
+.simple-thumb-kind {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(3, 7, 12, 0.78);
+  color: var(--text-soft);
+  font-size: 0.6rem;
+  letter-spacing: 0.02em;
+}
+
+.simple-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.simple-info h1 {
+  font-size: 1.65rem;
+  margin-bottom: 8px;
+}
+
+.simple-desc {
+  margin-bottom: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+  white-space: pre-line;
+}
+
+.simple-stock {
+  display: inline-flex;
+  align-items: center;
+  margin-bottom: 14px;
+  color: var(--success);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.simple-stock.out {
+  color: var(--danger);
+}
+
+.simple-order-actions {
+  grid-column: 1 / -1;
+  margin-top: 4px;
+}
+
+.simple-note {
+  margin-top: 14px;
+  line-height: 1.5;
+}
+
+.simple-confirmation {
+  max-width: 580px;
+  margin: 0 auto;
+}
+
+.simple-confirmation .quote-summary {
+  margin-top: 14px;
+  text-align: left;
+}
+
+/* Dashboard — médias produit simple */
+.media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.media-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #0b1219;
+}
+
+.media-item.is-thumbnail {
+  border-color: rgba(79, 140, 255, 0.55);
+}
+
+.media-item-art {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  aspect-ratio: 4 / 3;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #080e15;
+}
+
+.media-item-preview {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #080e15;
+}
+
+.media-thumb-badge {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+}
+
+.media-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.media-item-meta .badge {
+  flex-shrink: 0;
+}
+
+.media-item-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.media-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  .simple-product {
+    grid-template-columns: 1fr;
+  }
+}

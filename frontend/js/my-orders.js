@@ -223,11 +223,14 @@
       : '<button class="btn btn-primary btn-sm client-pdf-btn" type="button" data-order-id="' +
         o.id + '">Télécharger le devis PDF</button>';
     const configAction =
-      o.product_id && o.share_code
-        ? '<a class="btn btn-ghost btn-sm" href="configurator.html?id=' + o.product_id +
-          "&share=" + encodeURIComponent(o.share_code) +
-          '" target="_blank" rel="noopener">Voir la configuration</a>'
-        : "";
+      o.product_id && o.product_type === "simple"
+        ? '<a class="btn btn-ghost btn-sm" href="produit.html?id=' + o.product_id +
+          '" target="_blank" rel="noopener">Voir le produit</a>'
+        : o.product_id && o.share_code
+          ? '<a class="btn btn-ghost btn-sm" href="configurator.html?id=' + o.product_id +
+            "&share=" + encodeURIComponent(o.share_code) +
+            '" target="_blank" rel="noopener">Voir la configuration</a>'
+          : "";
     const reply = o.merchant_reply
       ? '<div class="order-reply"><div class="order-reply-head">Réponse du commerçant</div>' +
         '<div class="order-reply-body">' + esc(o.merchant_reply) + "</div></div>"

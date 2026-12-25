@@ -236,6 +236,6 @@ def test_apply_migrations_uses_begin_immediate():
                 "SELECT version FROM schema_migrations ORDER BY version"
             )
         ]
-        assert versions == [1, 2, 3, 4, 5, 6]
+        assert versions == [1, 2, 3, 4, 5, 6, 7]
     finally:
         conn.close()

@@ -17,6 +17,7 @@ MODEL_NAME_RE = re.compile(r"^[0-9a-f]{32}\.glb$")
 TEXTURE_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp)$")
 PRESET_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp)$")
 PREVIEW_NAME_RE = re.compile(r"^[0-9a-f]{32}\.webp$")
+MEDIA_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp|mp4|webm)$")
 
 IMAGE_FORMATS = {
     "PNG": ("png", "image/png"),
@@ -24,7 +25,13 @@ IMAGE_FORMATS = {
     "WEBP": ("webp", "image/webp"),
 }
 
-MEDIA_TYPES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
+MEDIA_TYPES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "webp": "image/webp",
+    "mp4": "video/mp4",
+    "webm": "video/webm",
+}
 
 
 def validate_image_bytes(data: bytes) -> tuple[str, str]:
@@ -50,6 +57,16 @@ def validate_image_bytes(data: bytes) -> tuple[str, str]:
     except Exception:
         raise HTTPException(status_code=415, detail="Fichier image invalide ou corrompu")
     return IMAGE_FORMATS[fmt]
+
+
+def validate_video_bytes(data: bytes) -> tuple[str, str]:
+    if len(data) >= 8 and data[4:8] == b"ftyp":
+        return "mp4", "video/mp4"
+    if data[:4] == b"\x1a\x45\xdf\xa3":
+        return "webm", "video/webm"
+    raise HTTPException(
+        status_code=415, detail="Format vidéo non supporté (MP4 ou WebM attendu)"
+    )
 
 
 @router.get("/models/{filename}")
@@ -81,6 +98,17 @@ def get_preset_image(filename: str):
     path = config.PRESETS_DIR / filename
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Image introuvable")
+    return FileResponse(path, media_type=MEDIA_TYPES[match.group(1)])
+
+
+@router.get("/uploads/media/{filename}")
+def get_product_media(filename: str):
+    match = MEDIA_NAME_RE.match(filename)
+    if not match:
+        raise HTTPException(status_code=404, detail="Média introuvable")
+    path = config.MEDIA_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Média introuvable")
     return FileResponse(path, media_type=MEDIA_TYPES[match.group(1)])
 
 

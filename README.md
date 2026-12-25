@@ -10,7 +10,7 @@ remise / acompte et paiement simulé ou en ligne (Stripe), et de suivre leurs de
 - **Frontend** : HTML / CSS / JavaScript vanilla + **Three.js vendorisé** (`frontend/vendor/`), build **Vite**
 - **Temps réel** : Server-Sent Events (SSE) — mémoire locale ou Redis pub/sub multi-instances
 - **Paiement & Push** : paiement simulé (démo) ou **Stripe Checkout** + webhooks signés ; **Web Push** VAPID
-- **Tests & qualité** : pytest (API/backend, 57 tests) + Ruff + Vitest (15 tests JS) + ESLint + Playwright (E2E, exécuté en CI)
+- **Tests & qualité** : pytest (API/backend, 62 tests) + Ruff + Vitest (15 tests JS) + ESLint + Playwright (E2E, exécuté en CI)
 - **Conteneurisation / CI** : Dockerfile, docker-compose (application + Redis), GitHub Actions
 - **UI** : français, thème sombre, responsive, devise MGA
 
@@ -25,7 +25,8 @@ remise / acompte et paiement simulé ou en ligne (Stripe), et de suivre leurs de
 | Connexion Google | OAuth 2.0 côté serveur, réservée aux comptes **clients** : création automatique ou liaison à un compte client de même e-mail. Un compte commerçant ne peut pas se connecter via Google. |
 | Sécurité HTTP | Cookies `httpOnly`, vérification d'origine sur les méthodes mutantes lorsque le cookie de session est présent (anti-CSRF), en-têtes `nosniff` / `DENY` / `Referrer-Policy` / `Permissions-Policy`, CORS configurable, limitation de débit par IP (connexion, inscription, reset, uploads, devis). |
 | Produits | CRUD côté commerçant, brouillon / publié, prix de base HT, **TVA par produit** (0 % par défaut), **stock nullable** (`NULL` = illimité), catégorie, description. Catalogue public avec recherche. |
-| Espace commerçant | Onglets **Produits** (liste, création / édition, modèle 3D, surfaces, TVA, stock, images prédéfinies en vignettes) et **Demandes de devis** (cartes repliables avec statut, paiement et total TTC en en-tête, recherche, filtre, export CSV, réponse, devis/remise/acompte, statut, paiement simulé/Stripe, PDF ; ouverture directe via `#order-id`). |
+| Produits simples | Type `simple` choisi à la création (non modifiable ensuite) pour un produit fixe non personnalisable : galerie de **médias** gérée par le commerçant (jusqu'à 12 images JPG / PNG / WebP 5 Mo max ou vidéos MP4 / WebM 30 Mo max, vignette choisie explicitement, publication refusée sans média, dépublication automatique si le dernier média est supprimé). Côté client, fiche dédiée `produit.html?id=…` (galerie, prix HT / TVA / TTC dynamique, quantité, stock) et commande directe `POST /api/orders/simple` sans configurateur 3D ni calques, avec le même suivi, PDF et notifications qu'une demande classique. |
+| Espace commerçant | Onglets **Produits** (liste, création / édition, type personnalisable 3D ou simple, modèle 3D, surfaces, TVA, stock, images prédéfinies en vignettes pour les produits 3D, panneau médias pour les produits simples) et **Demandes de devis** (cartes repliables avec statut, paiement et total TTC en en-tête, recherche, filtre, export CSV, réponse, devis/remise/acompte, statut, paiement simulé/Stripe, PDF ; ouverture directe via `#order-id`). |
 | Modèle 3D | Import `.glb` (50 Mo max), détection des **matériaux nommés** par parseur GLB maison (`backend/app/glb.py`). |
 | Surfaces personnalisables | Par matériau : **Couleur**, **Finition** ou **Image client**. Projection configurable : automatique, UV du modèle, dessus, dôme, face, côté. |
 | Calques d'images | Jusqu'à **4 calques superposables** (`MAX_IMAGE_LAYERS`) sur une même surface, prédéfinis ou importés, avec opacité, zoom, déplacement, rotation, miroir, modes Ajuster / Remplir, **modes de fusion avancés** (multiplier, screen, overlay, etc.), réorganisation (dessus / dessous), retrait calque par calque. Le supplément image est facturé **une seule fois par surface**, quel que soit le nombre de calques. |
@@ -71,8 +72,8 @@ Projet_licence/
 │   │   ├── schemas.py           # modèles Pydantic
 │   │   └── routers/
 │   │       ├── auth.py          # comptes, reset, Google
-│   │       ├── products.py      # produits, surfaces, presets
-│   │       ├── uploads.py       # images, modèles, aperçus
+│   │       ├── products.py      # produits, surfaces, presets, médias des produits simples
+│   │       ├── uploads.py       # images, vidéos médias, modèles, aperçus
 │   │       ├── configurations.py# configurations partagées + calques
 │   │       ├── orders.py        # devis, TVA, remises, stock, paiements simulés/Stripe
 │   │       ├── payments.py      # config paiement + webhook Stripe
@@ -92,7 +93,8 @@ Projet_licence/
 │   │   ├── test_phase3_layers_sse.py
 │   │   ├── test_phase4_push.py
 │   │   ├── test_phase5_stripe.py
-│   │   └── test_phase6_redis.py
+│   │   ├── test_phase6_redis.py
+│   │   └── test_simple_products.py
 │   ├── requirements.txt         # dépendances runtime épinglées
 │   ├── requirements-dev.txt     # + pytest et ruff
 │   ├── pyproject.toml           # configuration Ruff
@@ -101,6 +103,7 @@ Projet_licence/
 │   ├── login.html / register.html / mot-de-passe-oublie.html / reinitialiser-mot-de-passe.html
 │   ├── compte.html              # profil + changement de mot de passe
 │   ├── configurator.html        # configurateur 3D
+│   ├── produit.html             # fiche et commande d'un produit simple
 │   ├── mes-demandes.html        # suivi client / lien signé
 │   ├── dashboard.html           # espace commerçant
 │   ├── css/style.css
@@ -122,11 +125,12 @@ Projet_licence/
 │       ├── image-transform.js   # bornage, contain/cover, matrices UV
 │       ├── thumbnail.js         # miniatures 3D du catalogue
 │       ├── configurator.js      # calques, fusion, prix, undo/redo, brouillon, partage, devis, GLB
+│       ├── simple-product.js    # galerie produit simple, totaux dynamiques, commande
 │       └── my-orders.js         # demandes client / suivi public + paiements simulés/Stripe
 ├── e2e/
 │   ├── package.json
 │   ├── playwright.config.js
-│   └── tests/                   # catalogue/auth, compte, configurateur/devis/SSE
+│   └── tests/                   # catalogue/auth, compte, configurateur/devis/SSE, produit simple
 ├── .github/workflows/ci.yml     # Ruff/pytest + syntaxe JS + ESLint/Vitest/build + Playwright
 ├── Dockerfile
 ├── docker-compose.yml           # forma3d + redis + volumes persistants
@@ -380,19 +384,21 @@ Routes préfixées par `/api` (documentation complète sur `/api/docs`).
 | POST | `/auth/forgot-password`, `/auth/reset-password` | public | Réinitialisation par jeton haché à usage unique |
 | POST | `/auth/change-password` | connecté | Changement de mot de passe (invalide les sessions) |
 | GET | `/auth/me`, `/auth/providers`, `/auth/google/login`, `/auth/google/callback` | variable | Profil, disponibilité Google, flux OAuth client |
-| GET | `/products`, `/products/{id}` | public | Catalogue publié / détail + surfaces + presets |
+| GET | `/products`, `/products/{id}` | public | Catalogue publié / détail + surfaces + presets + médias (`product_type`, `thumbnail_url`, `media`) |
 | GET | `/products/mine` | commerçant | Ses produits (brouillons inclus) |
-| POST / PATCH / DELETE | `/products`, `/products/{id}` | commerçant propriétaire | CRUD (prix HT, TVA, stock, publication) |
-| POST | `/products/{id}/model` | commerçant propriétaire | Upload `.glb` + détection matériaux |
+| POST / PATCH / DELETE | `/products`, `/products/{id}` | commerçant propriétaire | CRUD (type `customizable` / `simple`, prix HT, TVA, stock, publication) |
+| POST / GET / DELETE | `/products/{id}/media`, `/products/{id}/media/{media_id}/thumbnail`, `/products/{id}/media/{media_id}` | commerçant propriétaire (produit simple) | Ajout d'image (5 Mo) ou vidéo MP4 / WebM (30 Mo), 12 médias max, choix de vignette, suppression (promotion et dépublication automatiques) |
+| POST | `/products/{id}/model` | commerçant propriétaire | Upload `.glb` + détection matériaux (produits personnalisables uniquement) |
 | GET | `/products/{id}/materials` | commerçant propriétaire | Matériaux détectés + surfaces |
 | PUT | `/products/{id}/customization` | commerçant propriétaire | Surfaces, options, projections |
 | GET / POST | `/products/{id}/presets` | public (publié) / propriétaire | Liste / ajout d'images prédéfinies |
 | DELETE | `/products/{id}/presets/{preset_id}` | commerçant propriétaire | Suppression logique d'un preset |
 | POST | `/uploads/texture` | public (produit publié) ou propriétaire | Upload image client (rate limit) |
-| GET | `/uploads/textures/{f}`, `/uploads/presets/{f}`, `/uploads/previews/{f}`, `/models/{f}` | public | Fichiers servis avec `Content-Type` explicite |
-| POST | `/configurations` | public (client optionnel) | Calcule le prix serveur (calques, max 4, supplément image unique) et crée un partage |
+| GET | `/uploads/textures/{f}`, `/uploads/presets/{f}`, `/uploads/previews/{f}`, `/uploads/media/{f}`, `/models/{f}` | public | Fichiers servis avec `Content-Type` explicite (médias avec support `Range`) |
+| POST | `/configurations` | public (client optionnel) | Calcule le prix serveur (calques, max 4, supplément image unique) et crée un partage (refusé pour un produit simple) |
 | GET | `/configurations/{share_code}` | public (produit publié) ou propriétaire | Restaure la configuration (couleurs, calques, transforms, opacités) |
 | POST | `/orders` | public (client optionnel) | Demande de devis : stock, TVA, aperçu WebP, honeypot, rate limit, notification + jeton de suivi |
+| POST | `/orders/simple` | public (client optionnel) | Commande directe d'un produit simple publié : quantité, stock, TVA, honeypot, rate limit, notification + jeton de suivi (sans aperçu 3D) |
 | GET | `/orders?status=&q=`, `/orders/pending-count`, `/orders/export.csv?status=&q=` | commerçant | Liste filtrée, compteur global, export CSV sécurisé |
 | GET | `/orders/mine` | connecté | Demandes du client |
 | GET | `/orders/track/{token}`, `/orders/track/{token}/pdf` | public (jeton signé) | Suivi minimal + PDF |
@@ -417,13 +423,17 @@ Routes préfixées par `/api` (documentation complète sur `/api/docs`).
 .\.venv\Scripts\python.exe -m pytest backend\tests -q
 ```
 
-État actuel : **Ruff OK**, **57 tests passent** (base temporaire `FORMA_DATA_DIR`, SMTP désactivé,
+État actuel : **Ruff OK**, **62 tests passent** (base temporaire `FORMA_DATA_DIR`, SMTP désactivé,
 Redis non connecté et testé par adaptateurs simulés, rate limits élevés). Couverture principale :
 
 - authentification, rôles, cookie httpOnly, anti-CSRF, rate limits, reset / changement de mot de
   passe, OAuth Google simulé, configuration de production ;
 - produits, upload GLB / images, presets, prix serveur, calques (max 4, validation, prix unique,
   transformations et opacités bornées, modes de fusion, compatibilité ancien format) ;
+- produits simples : création et type immuable, uploads images / vidéos (validation, limites,
+  gardes de rôle et de type), vignette, suppression / promotion / dépublication, commande directe
+  (totaux TVA, stock, honeypot, suivi public, PDF sans ligne Configuration), purge des médias
+  orphelins ;
 - devis, stock (décrément atomique), TVA, remises, acomptes, arrondis monétaires, paiements
   simulés, remboursements, notifications, SSE (snapshot, événement live, heartbeat, broker),
   PDF, CSV, suivi signé, purge des fichiers et des configurations anonymes, sauvegarde ;
@@ -446,7 +456,9 @@ npm run build
 
 Les tests E2E sont dans `e2e/tests/` : catalogue et rôles, inscription / changement de mot de
 passe / reset, configurateur multi-calques + undo/redo + modes de fusion + export GLB + devis +
-SSE notification commerçant + PDF + suivi client + cartes de demandes repliables.
+SSE notification commerçant + PDF + suivi client + cartes de demandes repliables, et produit
+simple (création commerçant, upload et choix de vignette, publication, fiche publique, commande
+directe, suivi client / commerçant et PDF).
 
 ```powershell
 # Terminal 1 : données de démo + serveur (frontend/dist construit)
@@ -491,8 +503,10 @@ $env:E2E_CHANNEL = "msedge"; npx playwright test
 - **Google** : code échangé côté serveur, jeton Google jamais exposé au navigateur, `state` JWT
   signé (anti-CSRF, 10 min), e-mail vérifié, liaison refusée pour un commerçant ou un autre compte.
 - **Uploads** : GLB validé par en-tête magique et chunk JSON ; images validées Pillow (format
-  réel, dimensions, décodage complet, 5 Mo max), noms UUID, stockage hors statique, service avec
-  `Content-Type` explicite. Images prédéfinies réservées au propriétaire, matériau vérifié.
+  réel, dimensions, décodage complet, 5 Mo max) ; médias vidéo limités à 30 Mo et authentifiés par
+  en-tête MP4 (`ftyp`) ou WebM (EBML) puis servis avec `Content-Type` explicite ; noms UUID,
+  stockage hors statique, 12 médias max par produit simple. Images prédéfinies réservées au
+  propriétaire, matériau vérifié.
 - **Prix & calques** : jamais acceptés depuis le client ; recalculés côté serveur, références
   vérifiées en base, bornes de transformation (`zoom` 0,5–6, offsets ±0,5, rotation ±180),
   opacité 0–1, max 4 calques, supplément image facturé une fois par surface.

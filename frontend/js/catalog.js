@@ -77,38 +77,75 @@
   }
 
   function cardHtml(product) {
+    const isSimple = product.product_type === "simple";
     const cat = product.categorie
       ? '<span class="badge badge-cat">' + Layout.escapeHtml(product.categorie) + "</span>"
-      : '<span class="badge">Produit 3D</span>';
+      : '<span class="badge">' + (isSimple ? "Produit" : "Produit 3D") + "</span>";
     const desc = product.description
       ? Layout.escapeHtml(product.description)
-      : "Produit personnalisable en 3D.";
+      : isSimple
+        ? "Produit disponible à la commande."
+        : "Produit personnalisable en 3D.";
     const outOfStock = product.stock_quantity === 0;
-    const ready = !product.has_model
-      ? '<span class="badge badge-draft">Bientôt disponible</span>'
-      : outOfStock
-        ? '<span class="badge badge-refused">Rupture de stock</span>'
-        : '<a class="btn btn-primary btn-sm" href="configurator.html?id=' + product.id + '">Personnaliser</a>';
+    let art;
+    if (isSimple) {
+      const thumb = product.thumbnail_url;
+      if (!thumb) {
+        art =
+          '<div class="product-art is-simple no-media" aria-hidden="true">' +
+          '<span class="media-placeholder">Aucun média</span></div>';
+      } else if (product.thumbnail_kind === "video") {
+        art =
+          '<div class="product-art is-simple has-thumb" aria-hidden="true">' +
+          '<video class="product-thumb product-media-thumb" src="' +
+          Layout.escapeHtml(thumb) +
+          '" muted autoplay loop playsinline preload="metadata"></video></div>';
+      } else {
+        art =
+          '<div class="product-art is-simple has-thumb" aria-hidden="true">' +
+          '<img class="product-thumb product-media-thumb" src="' +
+          Layout.escapeHtml(thumb) +
+          '" alt="" loading="lazy" decoding="async"></div>';
+      }
+    } else {
+      const modelAttr =
+        product.has_model && product.model_url
+          ? ' data-model-url="' + Layout.escapeHtml(product.model_url) + '"'
+          : "";
+      art =
+        '<div class="product-art" aria-hidden="true"' + modelAttr + '><div class="cube">' +
+        '<div class="f-front"></div><div class="f-back"></div><div class="f-right"></div>' +
+        '<div class="f-left"></div><div class="f-top"></div><div class="f-bottom"></div>' +
+        "</div></div>";
+    }
+    let ready;
+    if (isSimple) {
+      ready = !product.has_media
+        ? '<span class="badge badge-draft">Bientôt disponible</span>'
+        : outOfStock
+          ? '<span class="badge badge-refused">Rupture de stock</span>'
+          : '<a class="btn btn-primary btn-sm" href="produit.html?id=' + product.id + '">Commander</a>';
+    } else {
+      ready = !product.has_model
+        ? '<span class="badge badge-draft">Bientôt disponible</span>'
+        : outOfStock
+          ? '<span class="badge badge-refused">Rupture de stock</span>'
+          : '<a class="btn btn-primary btn-sm" href="configurator.html?id=' + product.id + '">Personnaliser</a>';
+    }
     const stockBadge =
       product.stock_quantity != null && product.stock_quantity > 0 && product.stock_quantity <= 5
         ? ' <span class="stock-note">' + product.stock_quantity + " en stock</span>"
         : "";
-    const modelAttr =
-      product.has_model && product.model_url
-        ? ' data-model-url="' + Layout.escapeHtml(product.model_url) + '"'
-        : "";
+    const priceLabel = isSimple ? "Prix HT" : "À partir de HT";
     return (
       '<article class="product-card">' +
-      '<div class="product-art" aria-hidden="true"' + modelAttr + '><div class="cube">' +
-      '<div class="f-front"></div><div class="f-back"></div><div class="f-right"></div>' +
-      '<div class="f-left"></div><div class="f-top"></div><div class="f-bottom"></div>' +
-      "</div></div>" +
+      art +
       '<div class="product-card-body">' +
       '<div class="product-meta">' + cat + '<span>' + Layout.escapeHtml(product.merchant_nom || "") + "</span></div>" +
       "<h3>" + Layout.escapeHtml(product.nom) + "</h3>" +
       '<p class="product-desc">' + desc + "</p>" +
       '<div class="product-card-foot">' +
-      '<div class="price"><span class="price-label">À partir de HT' + stockBadge + "</span><strong>" +
+      '<div class="price"><span class="price-label">' + priceLabel + stockBadge + "</span><strong>" +
       Layout.formatPrice(product.base_price) + "</strong></div>" +
       ready +
       "</div></div></article>"

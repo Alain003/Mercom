@@ -22,8 +22,22 @@ CREATE TABLE IF NOT EXISTS products (
     description TEXT NOT NULL DEFAULT '',
     categorie TEXT NOT NULL DEFAULT '',
     glb_filename TEXT,
+    product_type TEXT NOT NULL DEFAULT 'customizable',
     base_price REAL NOT NULL DEFAULT 0,
     is_published INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS product_media (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('image', 'video')),
+    filename TEXT NOT NULL,
+    original_name TEXT NOT NULL DEFAULT '',
+    content_type TEXT NOT NULL,
+    size INTEGER NOT NULL DEFAULT 0,
+    position INTEGER NOT NULL DEFAULT 0,
+    is_thumbnail INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -163,6 +177,9 @@ CREATE TABLE IF NOT EXISTS payment_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_products_merchant ON products(merchant_id);
+CREATE INDEX IF NOT EXISTS idx_product_media_product ON product_media(product_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_product_media_thumbnail
+    ON product_media(product_id) WHERE is_thumbnail = 1;
 CREATE INDEX IF NOT EXISTS idx_slots_product ON customization_slots(product_id);
 CREATE INDEX IF NOT EXISTS idx_options_slot ON slot_options(slot_id);
 CREATE INDEX IF NOT EXISTS idx_presets_product ON preset_images(product_id, material_name);
@@ -327,6 +344,33 @@ def _migrate_push_subscriptions(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_simple_products(conn: sqlite3.Connection) -> None:
+    _add_column(conn, "products", "product_type", "TEXT NOT NULL DEFAULT 'customizable'")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS product_media (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL CHECK (kind IN ('image', 'video')),
+            filename TEXT NOT NULL,
+            original_name TEXT NOT NULL DEFAULT '',
+            content_type TEXT NOT NULL,
+            size INTEGER NOT NULL DEFAULT 0,
+            position INTEGER NOT NULL DEFAULT 0,
+            is_thumbnail INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_product_media_product ON product_media(product_id)"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_product_media_thumbnail "
+        "ON product_media(product_id) WHERE is_thumbnail = 1"
+    )
+
+
 def _migrate_payments(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
@@ -386,6 +430,7 @@ MIGRATIONS: list[tuple[int, object]] = [
     (4, _migrate_pdf_archives),
     (5, _migrate_push_subscriptions),
     (6, _migrate_payments),
+    (7, _migrate_simple_products),
 ]
 
 
@@ -427,6 +472,7 @@ def init_db() -> None:
     config.PRESETS_DIR.mkdir(parents=True, exist_ok=True)
     config.PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
     config.PDFS_DIR.mkdir(parents=True, exist_ok=True)
+    config.MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     with get_db() as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)

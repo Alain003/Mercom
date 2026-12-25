@@ -75,6 +75,15 @@
     productListEl.innerHTML = state.products
       .map((p) => {
         const slotCount = Number(p.slots_count || 0);
+        const isSimple = p.product_type === "simple";
+        const mediaCount = Number(p.media_count || 0);
+        const meta = isSimple
+          ? '<span class="dot ' + (p.has_media ? "ok" : "warn") + '"></span>' +
+            "Produit simple" +
+            "<span>·</span><span>" + mediaCount + " média" + (mediaCount > 1 ? "s" : "") + "</span>"
+          : '<span class="dot ' + (p.has_model ? "ok" : "warn") + '"></span>' +
+            (p.has_model ? "Modèle 3D" : "Sans modèle") +
+            "<span>·</span><span>" + slotCount + " surface" + (slotCount > 1 ? "s" : "") + "</span>";
         return (
           '<button type="button" class="product-item' +
           (p.id === state.selectedId ? " selected" : "") +
@@ -84,9 +93,7 @@
           '<span class="badge ' + (p.is_published ? "badge-published" : "badge-draft") + '">' +
           (p.is_published ? "Publié" : "Brouillon") + "</span></span>" +
           '<span class="product-item-meta">' +
-          '<span class="dot ' + (p.has_model ? "ok" : "warn") + '"></span>' +
-          (p.has_model ? "Modèle 3D" : "Sans modèle") +
-          "<span>·</span><span>" + slotCount + " surface" + (slotCount > 1 ? "s" : "") + "</span>" +
+          meta +
           (p.stock_quantity === 0
             ? '<span class="badge badge-refused">Rupture</span>'
             : "") +
@@ -173,6 +180,7 @@
       '<section class="panel">' +
       '<div class="panel-head"><h2 class="panel-title">Informations du produit</h2>' +
       '<div class="workspace-title">' +
+      '<span class="badge">' + (p.product_type === "simple" ? "Produit simple" : "Produit 3D") + "</span>" +
       '<span class="badge ' + (p.is_published ? "badge-published" : "badge-draft") + '">' +
       (p.is_published ? "Publié" : "Brouillon") + "</span>" +
       '<button class="btn btn-secondary btn-sm" id="publish-btn" type="button">' +
@@ -197,6 +205,58 @@
       '<button class="btn btn-primary" type="submit" id="save-info-btn">Enregistrer</button>' +
       '<button class="btn btn-danger" type="button" id="delete-product-btn">Supprimer le produit</button>' +
       "</div></form></section>"
+    );
+  }
+
+  function mediaPanelHtml() {
+    const p = state.product;
+    const media = Array.isArray(p.media) ? p.media : [];
+    const maxMedia = 12;
+    const items = media
+      .map((m) => {
+        const preview =
+          m.kind === "video"
+            ? '<video class="media-item-preview" src="' + esc(m.url) + '" controls muted playsinline preload="metadata"></video>'
+            : '<img class="media-item-preview" src="' + esc(m.url) + '" alt="" loading="lazy">';
+        return (
+          '<div class="media-item' + (m.is_thumbnail ? " is-thumbnail" : "") + '">' +
+          '<div class="media-item-art">' + preview +
+          (m.is_thumbnail ? '<span class="badge badge-published media-thumb-badge">Vignette</span>' : "") +
+          "</div>" +
+          '<div class="media-item-meta"><span class="muted small media-item-name">' +
+          esc(m.original_name || (m.kind === "video" ? "Vidéo" : "Image")) + "</span>" +
+          '<span class="badge">' + (m.kind === "video" ? "Vidéo" : "Image") + "</span></div>" +
+          '<div class="media-item-actions">' +
+          (!m.is_thumbnail
+            ? '<button class="btn btn-ghost btn-sm media-thumb-btn" type="button" data-media-id="' +
+              m.id + '">Définir comme vignette</button>'
+            : "") +
+          '<button class="btn btn-danger btn-sm media-delete-btn" type="button" data-media-id="' +
+          m.id + '">Supprimer</button>' +
+          "</div></div>"
+        );
+      })
+      .join("");
+
+    return (
+      '<section class="panel" id="media-panel">' +
+      '<div class="panel-head"><h2 class="panel-title">Médias du produit</h2>' +
+      '<span class="badge">' + media.length + " / " + maxMedia + "</span></div>" +
+      '<div class="info-box" style="margin-bottom:14px">' +
+      "Ajoutez les images (JPG, PNG, WebP — 5 Mo max) et éventuellement une vidéo (MP4 ou WebM — 30 Mo max) " +
+      "qui présentent ce produit. La vignette choisie s'affiche dans le catalogue et sur la fiche produit." +
+      "</div>" +
+      (media.length
+        ? '<div class="media-grid">' + items + "</div>"
+        : '<div class="empty-state"><strong>Aucun média</strong>' +
+          "Ajoutez au moins une image ou une vidéo avant de publier le produit.</div>") +
+      '<div class="upload-row media-upload-row">' +
+      '<input type="file" id="media-file" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm">' +
+      '<button class="btn btn-secondary btn-sm" id="upload-media-btn" type="button"' +
+      (media.length >= maxMedia ? " disabled" : "") +
+      ">Ajouter un média</button>" +
+      '<span class="muted small" id="media-upload-status"></span>' +
+      "</div></section>"
     );
   }
 
@@ -459,6 +519,10 @@
   }
 
   function renderWorkspace() {
+    if (state.product && state.product.product_type === "simple") {
+      workspaceEl.innerHTML = infoPanelHtml() + mediaPanelHtml();
+      return;
+    }
     workspaceEl.innerHTML = infoPanelHtml() + modelPanelHtml() + customizationPanelHtml();
   }
 
@@ -536,6 +600,80 @@
         toast(err.message, "error");
         btn.disabled = false;
         if (statusEl) statusEl.textContent = "";
+      }
+      return;
+    }
+
+    if (target.closest("#upload-media-btn")) {
+      const input = document.getElementById("media-file");
+      const file = input && input.files && input.files[0];
+      if (!file) {
+        toast("Choisissez une image ou une vidéo à ajouter", "error");
+        return;
+      }
+      if (file.size > 30 * 1024 * 1024) {
+        toast("Fichier trop volumineux (30 Mo maximum)", "error");
+        return;
+      }
+      const btn = target.closest("#upload-media-btn");
+      const statusEl = document.getElementById("media-upload-status");
+      btn.disabled = true;
+      if (statusEl) statusEl.textContent = "Import en cours…";
+      const formData = new FormData();
+      formData.append("file", file);
+      try {
+        await API.api("/products/" + state.product.id + "/media", { method: "POST", formData });
+        toast("Média ajouté", "success");
+        await loadProducts(state.product.id);
+      } catch (err) {
+        if (checkAuthError(err)) return;
+        toast(err.message, "error");
+        btn.disabled = false;
+        if (statusEl) statusEl.textContent = "";
+      }
+      return;
+    }
+
+    if (target.closest(".media-thumb-btn")) {
+      const btn = target.closest(".media-thumb-btn");
+      const mediaId = Number(btn.dataset.mediaId);
+      if (!mediaId) return;
+      btn.disabled = true;
+      try {
+        await API.api("/products/" + state.product.id + "/media/" + mediaId + "/thumbnail", {
+          method: "POST",
+        });
+        toast("Vignette mise à jour", "success");
+        await loadProducts(state.product.id);
+      } catch (err) {
+        if (checkAuthError(err)) return;
+        toast(err.message, "error");
+        btn.disabled = false;
+      }
+      return;
+    }
+
+    if (target.closest(".media-delete-btn")) {
+      const btn = target.closest(".media-delete-btn");
+      const mediaId = Number(btn.dataset.mediaId);
+      if (!mediaId) return;
+      if (!window.confirm("Supprimer définitivement ce média ?")) return;
+      btn.disabled = true;
+      try {
+        const res = await API.api("/products/" + state.product.id + "/media/" + mediaId, {
+          method: "DELETE",
+        });
+        toast(
+          res && res.unpublished
+            ? "Média supprimé — le produit a été dépublié car il n'a plus de média"
+            : "Média supprimé",
+          "success"
+        );
+        await loadProducts(state.product.id);
+      } catch (err) {
+        if (checkAuthError(err)) return;
+        toast(err.message, "error");
+        btn.disabled = false;
       }
       return;
     }
@@ -1086,8 +1224,11 @@
           financialBreakdownHtml(o, true) +
           '<a class="btn btn-ghost btn-sm" href="mailto:' + esc(o.customer_email) +
           '">Contacter le client</a>' +
-          '<a class="btn btn-ghost btn-sm" href="configurator.html?id=' + o.product_id +
-          "&share=" + encodeURIComponent(o.share_code) + '" target="_blank" rel="noopener">Voir la configuration</a>' +
+          (o.product_type === "simple"
+            ? '<a class="btn btn-ghost btn-sm" href="produit.html?id=' + o.product_id +
+              '" target="_blank" rel="noopener">Voir le produit</a>'
+            : '<a class="btn btn-ghost btn-sm" href="configurator.html?id=' + o.product_id +
+              "&share=" + encodeURIComponent(o.share_code) + '" target="_blank" rel="noopener">Voir la configuration</a>') +
           "</div></div>" +
           '<div class="order-actions">' +
           quoteEditorHtml(o) +
@@ -1303,6 +1444,12 @@
       '<div id="np-error" class="form-error hidden" role="alert"></div>' +
       '<form id="new-product-form" novalidate>' +
       '<div class="form-grid">' +
+      '<div class="field field-full"><label class="field-label" for="np-type">Type de produit</label>' +
+      '<select class="input" id="np-type" name="product_type">' +
+      '<option value="customizable">Produit personnalisable 3D (modèle .glb et surfaces)</option>' +
+      '<option value="simple">Produit simple (fixe, avec images / vidéo)</option>' +
+      "</select>" +
+      '<p class="field-hint">Le type ne pourra plus être modifié après la création.</p></div>' +
       '<div class="field"><label class="field-label" for="np-nom">Nom du produit</label>' +
       '<input class="input" id="np-nom" name="nom" maxlength="120" placeholder="Ex : Lampe d\'atelier" required></div>' +
       '<div class="field"><label class="field-label" for="np-cat">Catégorie</label>' +
@@ -1341,6 +1488,7 @@
       const tvaRaw = parseFloat(form.tva_rate.value);
       const stockRaw = form.stock_quantity.value.trim();
       const description = form.description.value.trim();
+      const product_type = form.product_type.value === "simple" ? "simple" : "customizable";
       const fail = (message) => {
         errorBox.textContent = message;
         errorBox.classList.remove("hidden");
@@ -1364,11 +1512,16 @@
       try {
         const created = await API.api("/products", {
           method: "POST",
-          body: { nom, categorie, base_price, tva_rate, stock_quantity, description },
+          body: { nom, categorie, base_price, tva_rate, stock_quantity, description, product_type },
         });
         close();
         setActiveTab("products");
-        toast("Produit créé — importez maintenant votre modèle .glb", "success");
+        toast(
+          product_type === "simple"
+            ? "Produit simple créé — ajoutez maintenant ses images ou sa vidéo"
+            : "Produit créé — importez maintenant votre modèle .glb",
+          "success"
+        );
         await loadProducts(created.id);
       } catch (err) {
         if (checkAuthError(err)) return;

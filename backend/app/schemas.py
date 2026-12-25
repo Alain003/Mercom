@@ -36,6 +36,7 @@ class ProductIn(BaseModel):
     base_price: float = Field(default=0, ge=0)
     tva_rate: float = Field(default=0, ge=0, le=100)
     stock_quantity: int | None = Field(default=None, ge=0, le=1_000_000)
+    product_type: Literal["customizable", "simple"] = "customizable"
 
 
 class ProductUpdate(BaseModel):
@@ -84,6 +85,15 @@ class OrderIn(BaseModel):
     quantity: int = Field(default=1, ge=1, le=1000)
     message: str = Field(default="", max_length=2000)
     preview_image: str | None = Field(default=None, max_length=2_200_000)
+    website: str = Field(default="", max_length=200)
+
+
+class SimpleOrderIn(BaseModel):
+    product_id: int = Field(ge=1)
+    customer_name: str = Field(min_length=1, max_length=120)
+    customer_email: str = Field(min_length=3, max_length=120)
+    quantity: int = Field(default=1, ge=1, le=1000)
+    message: str = Field(default="", max_length=2000)
     website: str = Field(default="", max_length=200)
 
 

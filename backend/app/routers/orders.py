@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import re
+import secrets
 import uuid
 from datetime import datetime
 from urllib.parse import quote
@@ -18,7 +19,7 @@ from ..events import broker
 from ..order_pdf import PAYMENT_STATUS_LABELS, STATUS_LABELS
 from ..pdf_archive import get_or_create_archive
 from ..rate_limit import client_ip, enforce_order_rate_limit
-from ..schemas import OrderIn, OrderQuoteIn, OrderStatusIn, PaymentIn
+from ..schemas import OrderIn, OrderQuoteIn, OrderStatusIn, PaymentIn, SimpleOrderIn
 from ..security import (
     create_order_track_token,
     get_current_user,
@@ -38,7 +39,7 @@ PAYMENT_KIND_LABELS = {"deposit": "Acompte", "balance": "Solde"}
 
 ORDER_SELECT = (
     "SELECT o.*, c.share_code, c.selections_json, c.nom AS config_nom, "
-    "p.id AS product_id, p.nom AS product_nom, p.merchant_id, "
+    "p.id AS product_id, p.nom AS product_nom, p.merchant_id, p.product_type AS product_type, "
     "p.tva_rate AS product_tva_rate, p.stock_quantity AS product_stock_quantity, "
     "u.nom AS merchant_nom, u.email AS merchant_email "
     "FROM orders o JOIN configurations c ON c.id = o.configuration_id "
@@ -200,6 +201,7 @@ def _serialize_order(row) -> dict:
         "config_nom": row["config_nom"],
         "product_id": row["product_id"],
         "product_nom": row["product_nom"],
+        "product_type": row.get("product_type") or "customizable",
         "merchant_nom": row.get("merchant_nom") or "",
         "selections": json.loads(row["selections_json"]),
         "preview_url": (
@@ -228,6 +230,7 @@ def _serialize_public_order(row, token: str) -> dict:
         "config_nom": row["config_nom"],
         "product_id": row["product_id"],
         "product_nom": row["product_nom"],
+        "product_type": row.get("product_type") or "customizable",
         "merchant_nom": row.get("merchant_nom") or "",
         "selections": json.loads(row["selections_json"]),
         "preview_url": (
@@ -245,6 +248,28 @@ def _base_url(request: Request) -> str:
     if config.FRONTEND_URL:
         return config.FRONTEND_URL
     return str(request.base_url).rstrip("/")
+
+
+def _finish_new_order(
+    row,
+    notification: dict,
+    merchant_id: int,
+    request: Request,
+    background: BackgroundTasks,
+    merchant_email: str,
+) -> dict:
+    broker.publish(merchant_id, "notification", notification)
+    background.add_task(push.dispatch_notification, merchant_id, notification)
+    order = _serialize_order(row)
+    order["tracking_token"] = create_order_track_token(order["id"])
+    if merchant_email:
+        background.add_task(
+            emailer.send_order_created,
+            merchant_email,
+            order,
+            f"{_base_url(request)}/dashboard.html#order-{order['id']}",
+        )
+    return order
 
 
 def _escape_like(value: str) -> str:
@@ -570,18 +595,106 @@ def create_order(
         if preview_path is not None:
             preview_path.unlink(missing_ok=True)
         raise
-    broker.publish(merchant_id, "notification", notification)
-    background.add_task(push.dispatch_notification, merchant_id, notification)
-    order = _serialize_order(row)
-    order["tracking_token"] = create_order_track_token(order["id"])
-    if cfg["merchant_email"]:
-        background.add_task(
-            emailer.send_order_created,
-            cfg["merchant_email"],
-            order,
-            f"{_base_url(request)}/dashboard.html#order-{order['id']}",
+    return _finish_new_order(
+        row, notification, merchant_id, request, background, cfg["merchant_email"]
+    )
+
+
+@router.post("/simple", status_code=201)
+def create_simple_order(
+    payload: SimpleOrderIn,
+    request: Request,
+    background: BackgroundTasks,
+    user: dict | None = Depends(get_current_user_optional),
+):
+    enforce_order_rate_limit(client_ip(request))
+    if payload.website.strip():
+        raise HTTPException(status_code=400, detail="Demande invalide")
+    name = payload.customer_name.strip()
+    email = payload.customer_email.strip().lower()
+    if not name:
+        raise HTTPException(status_code=400, detail="Le nom est requis")
+    if not EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Adresse e-mail invalide")
+    with get_db() as db:
+        row = db.execute(
+            "SELECT p.*, u.nom AS merchant_nom, u.email AS merchant_email "
+            "FROM products p JOIN users u ON u.id = p.merchant_id WHERE p.id = ?",
+            (payload.product_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Produit introuvable")
+        product = dict(row)
+        if product.get("product_type") != "simple":
+            raise HTTPException(
+                status_code=400,
+                detail="Ce produit n'est pas un produit simple",
+            )
+        if not product["is_published"]:
+            raise HTTPException(status_code=400, detail="Ce produit n'est plus disponible")
+        stock = product["stock_quantity"]
+        if stock is not None and payload.quantity > stock:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Stock insuffisant : {stock} unité"
+                    + ("s" if stock > 1 else "")
+                    + " disponible"
+                    + ("s" if stock > 1 else "")
+                ),
+            )
+        unit_price = _round_money(product["base_price"])
+        subtotal = _round_money(unit_price * payload.quantity)
+        tva_rate = float(product["tva_rate"] or 0)
+        totals = _compute_totals(subtotal, tva_rate)
+        share_code = secrets.token_urlsafe(8)
+        while db.execute(
+            "SELECT 1 FROM configurations WHERE share_code = ?", (share_code,)
+        ).fetchone():
+            share_code = secrets.token_urlsafe(8)
+        user_id = user["id"] if user else None
+        cur_cfg = db.execute(
+            "INSERT INTO configurations "
+            "(share_code, product_id, user_id, nom, selections_json, total_price) "
+            "VALUES (?, ?, ?, '', '[]', ?)",
+            (share_code, product["id"], user_id, unit_price),
         )
-    return order
+        order_cur = db.execute(
+            "INSERT INTO orders (configuration_id, customer_id, customer_name, "
+            "customer_email, quantity, message, unit_price, subtotal, discount_type, "
+            "discount_value, discount_amount, tva_rate, tva_amount, total_price, "
+            "preview_filename, status, payment_status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 0, 0, ?, ?, ?, NULL, 'pending', 'unpaid')",
+            (
+                cur_cfg.lastrowid,
+                user_id,
+                name,
+                email,
+                payload.quantity,
+                payload.message.strip(),
+                unit_price,
+                subtotal,
+                tva_rate,
+                totals["tva_amount"],
+                totals["total_price"],
+            ),
+        )
+        order_id = order_cur.lastrowid
+        merchant_id = product["merchant_id"]
+        notification = create_notification(
+            db,
+            merchant_id,
+            order_id,
+            "new_order",
+            f"Nouvelle demande de devis n°{order_id}",
+            f"{name} · {payload.quantity} × {product['nom']}",
+        )
+        order_row = db.execute(
+            ORDER_SELECT + "WHERE o.id = ?", (order_id,)
+        ).fetchone()
+    return _finish_new_order(
+        order_row, notification, merchant_id, request, background, product["merchant_email"]
+    )
 
 
 @router.get("")

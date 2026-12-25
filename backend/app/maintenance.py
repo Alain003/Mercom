@@ -12,6 +12,7 @@ from .pdf_archive import PDF_NAME_RE, prune_pdf_archives
 logger = logging.getLogger(__name__)
 PREVIEW_NAME_RE = re.compile(r"^[0-9a-f]{32}\.webp$")
 IMAGE_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp)$")
+MEDIA_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp|mp4|webm)$")
 _RELEASE_LOCK_SCRIPT = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then
     return redis.call('DEL', KEYS[1])
@@ -78,11 +79,18 @@ def purge_orphan_uploads(
             row["filename"]
             for row in db.execute("SELECT filename FROM preset_images").fetchall()
         }
+        media = {
+            row["filename"]
+            for row in db.execute("SELECT filename FROM product_media").fetchall()
+        }
     removed = _purge_orphan_files(
         config.TEXTURES_DIR, IMAGE_NAME_RE, textures, grace, current
     )
     removed += _purge_orphan_files(
         config.PRESETS_DIR, IMAGE_NAME_RE, presets, grace, current
+    )
+    removed += _purge_orphan_files(
+        config.MEDIA_DIR, MEDIA_NAME_RE, media, grace, current
     )
     return removed
 

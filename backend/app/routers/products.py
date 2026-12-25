@@ -9,25 +9,32 @@ from ..database import get_db
 from ..glb import GLBError, list_materials
 from ..schemas import CustomizationIn, ProductIn, ProductUpdate
 from ..security import get_current_user_optional, require_merchant
-from .uploads import validate_image_bytes
+from .uploads import validate_image_bytes, validate_video_bytes
 
 router = APIRouter(prefix="/products", tags=["products"])
 
 HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 PRODUCT_SELECT = (
-    "SELECT p.*, u.nom AS merchant_nom FROM products p "
-    "JOIN users u ON u.id = p.merchant_id "
+    "SELECT p.*, u.nom AS merchant_nom, "
+    "(SELECT pm.filename FROM product_media pm WHERE pm.product_id = p.id "
+    "ORDER BY pm.is_thumbnail DESC, pm.position, pm.id LIMIT 1) AS thumbnail_filename, "
+    "(SELECT pm.kind FROM product_media pm WHERE pm.product_id = p.id "
+    "ORDER BY pm.is_thumbnail DESC, pm.position, pm.id LIMIT 1) AS thumbnail_kind, "
+    "(SELECT COUNT(*) FROM product_media pm WHERE pm.product_id = p.id) AS media_count "
+    "FROM products p JOIN users u ON u.id = p.merchant_id "
 )
 
 
 def _product_base(row: dict) -> dict:
+    thumbnail_filename = row.get("thumbnail_filename")
     return {
         "id": row["id"],
         "merchant_id": row["merchant_id"],
         "nom": row["nom"],
         "description": row["description"],
         "categorie": row["categorie"],
+        "product_type": row.get("product_type") or "customizable",
         "base_price": float(row["base_price"]),
         "tva_rate": float(row.get("tva_rate") or 0),
         "stock_quantity": (
@@ -36,9 +43,56 @@ def _product_base(row: dict) -> dict:
         "is_published": bool(row["is_published"]),
         "has_model": bool(row["glb_filename"]),
         "model_url": f"/api/models/{row['glb_filename']}" if row["glb_filename"] else None,
+        "has_media": bool(thumbnail_filename),
+        "media_count": int(row.get("media_count") or 0),
+        "thumbnail_url": (
+            f"/api/uploads/media/{thumbnail_filename}" if thumbnail_filename else None
+        ),
+        "thumbnail_kind": row.get("thumbnail_kind") if thumbnail_filename else None,
         "merchant_nom": row.get("merchant_nom", ""),
         "created_at": row["created_at"],
     }
+
+
+def _serialize_media(row) -> dict:
+    row = dict(row)
+    return {
+        "id": row["id"],
+        "product_id": row["product_id"],
+        "kind": row["kind"],
+        "url": f"/api/uploads/media/{row['filename']}",
+        "filename": row["filename"],
+        "original_name": row["original_name"],
+        "content_type": row["content_type"],
+        "size": row["size"],
+        "position": row["position"],
+        "is_thumbnail": bool(row["is_thumbnail"]),
+        "created_at": row["created_at"],
+    }
+
+
+def _get_media(db, product_id: int) -> list[dict]:
+    rows = db.execute(
+        "SELECT * FROM product_media WHERE product_id = ? ORDER BY position, id",
+        (product_id,),
+    ).fetchall()
+    return [_serialize_media(r) for r in rows]
+
+
+def _require_simple(product: dict) -> None:
+    if product.get("product_type") != "simple":
+        raise HTTPException(
+            status_code=400,
+            detail="Les médias sont réservés aux produits simples",
+        )
+
+
+def _require_customizable(product: dict) -> None:
+    if product.get("product_type") == "simple":
+        raise HTTPException(
+            status_code=400,
+            detail="Ce produit est un produit simple, non personnalisable",
+        )
 
 
 def _serialize_preset(row) -> dict:
@@ -167,8 +221,8 @@ def create_product(payload: ProductIn, user: dict = Depends(require_merchant)):
     with get_db() as db:
         cur = db.execute(
             "INSERT INTO products "
-            "(merchant_id, nom, description, categorie, base_price, tva_rate, stock_quantity) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "(merchant_id, nom, description, categorie, base_price, tva_rate, stock_quantity, "
+            "product_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 user["id"],
                 nom,
@@ -177,11 +231,13 @@ def create_product(payload: ProductIn, user: dict = Depends(require_merchant)):
                 payload.base_price,
                 payload.tva_rate,
                 payload.stock_quantity,
+                payload.product_type,
             ),
         )
         row = db.execute(PRODUCT_SELECT + "WHERE p.id = ?", (cur.lastrowid,)).fetchone()
     data = _product_base(dict(row))
     data["slots"] = []
+    data["media"] = []
     return data
 
 
@@ -197,6 +253,7 @@ def get_product(product_id: int, user: dict | None = Depends(get_current_user_op
             raise HTTPException(status_code=404, detail="Produit introuvable")
         data = _product_base(row)
         data["slots"] = _get_slots(db, product_id)
+        data["media"] = _get_media(db, product_id)
     return data
 
 
@@ -227,6 +284,7 @@ async def upload_product_preset(
 ):
     with get_db() as db:
         product = _get_owned_product(db, product_id, user["id"])
+    _require_customizable(product)
     material = material_name.strip()
     if not material:
         raise HTTPException(status_code=400, detail="Matériau requis")
@@ -313,6 +371,159 @@ def delete_product_preset(
     return {"ok": True}
 
 
+@router.post("/{product_id}/media", status_code=201)
+async def upload_product_media(
+    product_id: int,
+    file: UploadFile = File(...),
+    user: dict = Depends(require_merchant),
+):
+    with get_db() as db:
+        product = _get_owned_product(db, product_id, user["id"])
+        _require_simple(product)
+        count = db.execute(
+            "SELECT COUNT(*) FROM product_media WHERE product_id = ?", (product_id,)
+        ).fetchone()[0]
+        if count >= config.MAX_PRODUCT_MEDIA:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Nombre maximum de médias atteint ({config.MAX_PRODUCT_MEDIA})",
+            )
+
+    max_size = max(config.MAX_IMAGE_SIZE, config.MAX_VIDEO_SIZE)
+    data = await file.read(max_size + 1)
+    if len(data) > max_size:
+        raise HTTPException(status_code=413, detail="Fichier trop volumineux")
+    if not data:
+        raise HTTPException(status_code=400, detail="Fichier vide")
+
+    is_video = (len(data) >= 8 and data[4:8] == b"ftyp") or data[:4] == b"\x1a\x45\xdf\xa3"
+    if is_video:
+        if len(data) > config.MAX_VIDEO_SIZE:
+            raise HTTPException(
+                status_code=413, detail="Vidéo trop volumineuse (30 Mo maximum)"
+            )
+        ext, content_type = validate_video_bytes(data)
+        kind = "video"
+    else:
+        if len(data) > config.MAX_IMAGE_SIZE:
+            raise HTTPException(
+                status_code=413, detail="Image trop volumineuse (5 Mo maximum)"
+            )
+        ext, content_type = validate_image_bytes(data)
+        kind = "image"
+
+    original_name = (file.filename or kind)[:120]
+    filename = f"{uuid.uuid4().hex}.{ext}"
+    config.MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    path = config.MEDIA_DIR / filename
+    path.write_bytes(data)
+    try:
+        with get_db() as db:
+            product = _get_owned_product(db, product_id, user["id"])
+            _require_simple(product)
+            existing = db.execute(
+                "SELECT COUNT(*) FROM product_media WHERE product_id = ?", (product_id,)
+            ).fetchone()[0]
+            if existing >= config.MAX_PRODUCT_MEDIA:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Nombre maximum de médias atteint ({config.MAX_PRODUCT_MEDIA})",
+                )
+            has_thumbnail = db.execute(
+                "SELECT 1 FROM product_media WHERE product_id = ? AND is_thumbnail = 1",
+                (product_id,),
+            ).fetchone()
+            position = db.execute(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM product_media WHERE product_id = ?",
+                (product_id,),
+            ).fetchone()[0]
+            cur = db.execute(
+                "INSERT INTO product_media "
+                "(product_id, kind, filename, original_name, content_type, size, position, "
+                "is_thumbnail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    product_id,
+                    kind,
+                    filename,
+                    original_name,
+                    content_type,
+                    len(data),
+                    position,
+                    0 if has_thumbnail else 1,
+                ),
+            )
+            row = db.execute(
+                "SELECT * FROM product_media WHERE id = ?", (cur.lastrowid,)
+            ).fetchone()
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return _serialize_media(row)
+
+
+@router.post("/{product_id}/media/{media_id}/thumbnail")
+def set_product_media_thumbnail(
+    product_id: int, media_id: int, user: dict = Depends(require_merchant)
+):
+    with get_db() as db:
+        product = _get_owned_product(db, product_id, user["id"])
+        _require_simple(product)
+        row = db.execute(
+            "SELECT * FROM product_media WHERE id = ? AND product_id = ?",
+            (media_id, product_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Média introuvable")
+        db.execute(
+            "UPDATE product_media SET is_thumbnail = 0 WHERE product_id = ?", (product_id,)
+        )
+        db.execute(
+            "UPDATE product_media SET is_thumbnail = 1 WHERE id = ?", (media_id,)
+        )
+        row = db.execute(
+            "SELECT * FROM product_media WHERE id = ?", (media_id,)
+        ).fetchone()
+    return _serialize_media(row)
+
+
+@router.delete("/{product_id}/media/{media_id}")
+def delete_product_media(
+    product_id: int, media_id: int, user: dict = Depends(require_merchant)
+):
+    filename = None
+    unpublished = False
+    with get_db() as db:
+        product = _get_owned_product(db, product_id, user["id"])
+        _require_simple(product)
+        row = db.execute(
+            "SELECT * FROM product_media WHERE id = ? AND product_id = ?",
+            (media_id, product_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Média introuvable")
+        filename = row["filename"]
+        was_thumbnail = bool(row["is_thumbnail"])
+        db.execute("DELETE FROM product_media WHERE id = ?", (media_id,))
+        remaining = db.execute(
+            "SELECT id FROM product_media WHERE product_id = ? ORDER BY position, id",
+            (product_id,),
+        ).fetchall()
+        if was_thumbnail and remaining:
+            db.execute(
+                "UPDATE product_media SET is_thumbnail = 1 WHERE id = ?",
+                (remaining[0]["id"],),
+            )
+        if not remaining and product["is_published"]:
+            db.execute("UPDATE products SET is_published = 0 WHERE id = ?", (product_id,))
+            unpublished = True
+    if filename:
+        try:
+            (config.MEDIA_DIR / filename).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return {"ok": True, "unpublished": unpublished}
+
+
 @router.patch("/{product_id}")
 def update_product(
     product_id: int, payload: ProductUpdate, user: dict = Depends(require_merchant)
@@ -337,11 +548,25 @@ def update_product(
             updates.append("stock_quantity = ?")
             values.append(fields["stock_quantity"])
         if "is_published" in fields and fields["is_published"] is not None:
-            if fields["is_published"] and not product["glb_filename"]:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Importez d'abord un modèle .glb avant de publier le produit",
-                )
+            if fields["is_published"]:
+                if product["product_type"] == "simple":
+                    media_count = db.execute(
+                        "SELECT COUNT(*) FROM product_media WHERE product_id = ?",
+                        (product_id,),
+                    ).fetchone()[0]
+                    if not media_count:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=(
+                                "Ajoutez au moins une image ou une vidéo avant de publier "
+                                "ce produit"
+                            ),
+                        )
+                elif not product["glb_filename"]:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Importez d'abord un modèle .glb avant de publier le produit",
+                    )
             updates.append("is_published = ?")
             values.append(1 if fields["is_published"] else 0)
         if updates:
@@ -350,6 +575,7 @@ def update_product(
         row = db.execute(PRODUCT_SELECT + "WHERE p.id = ?", (product_id,)).fetchone()
         data = _product_base(dict(row))
         data["slots"] = _get_slots(db, product_id)
+        data["media"] = _get_media(db, product_id)
     return data
 
 
@@ -378,7 +604,18 @@ def delete_product(product_id: int, user: dict = Depends(require_merchant)):
                 "SELECT filename FROM preset_images WHERE product_id = ?", (product_id,)
             ).fetchall()
         ]
+        media = [
+            r["filename"]
+            for r in db.execute(
+                "SELECT filename FROM product_media WHERE product_id = ?", (product_id,)
+            ).fetchall()
+        ]
         db.execute("DELETE FROM products WHERE id = ?", (product_id,))
+    for name in media:
+        try:
+            (config.MEDIA_DIR / name).unlink(missing_ok=True)
+        except OSError:
+            pass
     for name in textures:
         try:
             (config.TEXTURES_DIR / name).unlink(missing_ok=True)
@@ -408,6 +645,7 @@ async def upload_model(
 ):
     with get_db() as db:
         product = _get_owned_product(db, product_id, user["id"])
+        _require_customizable(product)
         if not file.filename or not file.filename.lower().endswith(".glb"):
             raise HTTPException(status_code=400, detail="Un fichier .glb est requis")
         data = await file.read(config.MAX_GLB_SIZE + 1)
@@ -435,6 +673,7 @@ async def upload_model(
 def get_product_materials(product_id: int, user: dict = Depends(require_merchant)):
     with get_db() as db:
         product = _get_owned_product(db, product_id, user["id"])
+        _require_customizable(product)
         filename = product["glb_filename"]
         if not filename:
             raise HTTPException(status_code=404, detail="Aucun modèle importé pour ce produit")
@@ -453,6 +692,7 @@ def update_customization(
 ):
     with get_db() as db:
         product = _get_owned_product(db, product_id, user["id"])
+        _require_customizable(product)
         if not product["glb_filename"]:
             raise HTTPException(status_code=400, detail="Importez d'abord un modèle .glb")
         try:

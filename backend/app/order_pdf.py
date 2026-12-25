@@ -196,7 +196,7 @@ def build_order_pdf(row: dict, preview_path: Path | None) -> bytes:
 
     story.append(Paragraph(_text(row.get("product_nom") or "Produit"), heading))
     share_code = row.get("share_code") or ""
-    if share_code:
+    if share_code and (row.get("product_type") or "customizable") != "simple":
         story.append(Paragraph("Configuration : " + _text(share_code), small))
     story.append(Spacer(1, 4 * mm))
 

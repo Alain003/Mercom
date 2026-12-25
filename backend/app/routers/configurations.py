@@ -336,6 +336,11 @@ def create_configuration(
         is_owner = bool(user and user["id"] == product["merchant_id"])
         if not product["is_published"] and not is_owner:
             raise HTTPException(status_code=404, detail="Produit introuvable")
+        if product.get("product_type") == "simple":
+            raise HTTPException(
+                status_code=400,
+                detail="Ce produit simple se commande directement depuis sa fiche produit",
+            )
 
         slots = [
             dict(r)
@@ -385,6 +390,7 @@ def get_configuration(
             "p.categorie AS product_categorie, p.base_price AS product_base_price, "
             "p.tva_rate AS product_tva_rate, p.stock_quantity AS product_stock_quantity, "
             "p.glb_filename AS product_glb, p.is_published AS product_published, "
+            "p.product_type AS product_product_type, "
             "p.merchant_id AS product_merchant_id, u.nom AS merchant_nom "
             "FROM configurations c JOIN products p ON p.id = c.product_id "
             "JOIN users u ON u.id = p.merchant_id WHERE c.share_code = ?",
@@ -409,6 +415,7 @@ def get_configuration(
             "nom": row["product_nom"],
             "description": row["product_description"],
             "categorie": row["product_categorie"],
+            "product_type": row["product_product_type"] or "customizable",
             "base_price": float(row["product_base_price"]),
             "tva_rate": float(row["product_tva_rate"] or 0),
             "stock_quantity": (

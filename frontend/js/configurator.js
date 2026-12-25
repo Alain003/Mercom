@@ -2227,6 +2227,10 @@ async function init() {
     }
 
     product = await window.API.api("/products/" + productId);
+    if (product.product_type === "simple") {
+      window.location.replace("produit.html?id=" + encodeURIComponent(product.id));
+      return;
+    }
     slots = product.slots || [];
     let viewerError = "";
     try {

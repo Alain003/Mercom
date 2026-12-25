@@ -298,7 +298,7 @@ def test_migrations_are_idempotent():
             row["version"]
             for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version")
         ]
-        assert first == second == [1, 2, 3, 4, 5, 6]
+        assert first == second == [1, 2, 3, 4, 5, 6, 7]
         user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
         product_cols = {r["name"] for r in conn.execute("PRAGMA table_info(products)")}
         order_cols = {r["name"] for r in conn.execute("PRAGMA table_info(orders)")}

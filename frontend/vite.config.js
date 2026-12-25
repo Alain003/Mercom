@@ -12,6 +12,7 @@ const HTML_PAGES = [
   "reinitialiser-mot-de-passe.html",
   "compte.html",
   "configurator.html",
+  "produit.html",
   "mes-demandes.html",
   "dashboard.html",
 ];
