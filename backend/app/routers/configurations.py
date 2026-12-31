@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from .. import config
 from ..database import get_db
+from ..model_slots import resolve_model_selections
 from ..rate_limit import client_ip, enforce_configuration_rate_limit
 from ..schemas import ConfigIn
 from ..security import get_current_user_optional
@@ -350,6 +351,11 @@ def create_configuration(
             ).fetchall()
         ]
         entries, total = _normalize_selection(db, product, slots, payload.selections)
+        model_entries, model_total = resolve_model_selections(
+            db, product, payload.model_selections
+        )
+        entries.extend(model_entries)
+        total = round(total + model_total, 2)
 
         share_code = secrets.token_urlsafe(8)
         while db.execute("SELECT 1 FROM configurations WHERE share_code = ?", (share_code,)).fetchone():

@@ -1,6 +1,9 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { FINISH_PRESETS } from "./finish-presets.js";
+import { modelEntriesFromSelections, modelTransformMatrix } from "./model-elements.js";
+import { resolveThumbnailDefaults } from "./thumbnail-defaults.js";
 
 const WIDTH = 640;
 const HEIGHT = 400;
@@ -53,10 +56,94 @@ function disposeModel(root) {
   });
 }
 
-export async function renderTopThumbnail(url) {
+function applyDefaultCustomizations(root, slots) {
+  const defaults = resolveThumbnailDefaults(slots);
+  if (!defaults.size) return;
+  root.traverse((object) => {
+    if (!object.isMesh) return;
+    const materials = Array.isArray(object.material) ? object.material : [object.material];
+    for (const material of materials) {
+      if (!material || !material.name) continue;
+      const override = defaults.get(material.name);
+      if (!override) continue;
+      if (override.color && material.color) {
+        material.color.set(override.color);
+        material.needsUpdate = true;
+      }
+      if (override.finish) {
+        const preset = FINISH_PRESETS[override.finish] || FINISH_PRESETS.mat;
+        material.roughness = preset.roughness;
+        material.metalness = preset.metalness;
+        material.needsUpdate = true;
+      }
+    }
+  });
+}
+
+function indexNodes(root) {
+  const nodes = new Map();
+  const matrices = new Map();
+  root.updateMatrixWorld(true);
+  const rootInverse = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  root.traverse((object) => {
+    if (!object.name) return;
+    const sanitized = THREE.PropertyBinding.sanitizeNodeName(object.name);
+    const matrix = new THREE.Matrix4().multiplyMatrices(rootInverse, object.matrixWorld);
+    for (const name of [object.name, sanitized]) {
+      if (nodes.has(name)) continue;
+      nodes.set(name, object);
+      matrices.set(name, matrix.clone());
+    }
+  });
+  return { nodes, matrices };
+}
+
+function detachNode(node) {
+  if (node && node.parent) node.parent.remove(node);
+}
+
+async function applyDefaultModelParts(root, modelSlots) {
+  const entries = modelEntriesFromSelections(modelSlots, {}).filter(
+    (entry) => entry.slot_type === "part" && entry.url
+  );
+  if (!entries.length) return;
+  const indexed = indexNodes(root);
+  const settled = await Promise.allSettled(
+    entries.map(async (entry) => {
+      const anchor = indexed.matrices.get(entry.anchor_name);
+      if (!anchor) throw new Error("Ancre 3D introuvable");
+      const gltf = await new GLTFLoader().loadAsync(entry.url);
+      const placement = anchor.clone().multiply(modelTransformMatrix(entry.transform));
+      return { entry, variant: gltf.scene, placement };
+    })
+  );
+  for (const result of settled) {
+    if (result.status !== "fulfilled") continue;
+    const { entry, variant, placement } = result.value;
+    variant.traverse((object) => {
+      if (object.isMesh) {
+        object.castShadow = true;
+        object.receiveShadow = true;
+      }
+    });
+    const holder = new THREE.Group();
+    holder.name = "forma3d-thumb-part-" + entry.slot_id;
+    holder.matrixAutoUpdate = false;
+    holder.matrix.copy(placement);
+    holder.add(variant);
+    root.add(holder);
+    if (entry.replace_node_name) {
+      detachNode(indexed.nodes.get(entry.replace_node_name));
+    }
+  }
+}
+
+export async function renderTopThumbnail(url, slots = [], modelSlots = []) {
   const gl = getRenderer();
   const loader = new GLTFLoader();
   const gltf = await loader.loadAsync(url);
+  applyDefaultCustomizations(gltf.scene, slots);
+  await applyDefaultModelParts(gltf.scene, modelSlots);
   const scene = new THREE.Scene();
   scene.environment = environment;
   scene.environmentIntensity = 0.85;

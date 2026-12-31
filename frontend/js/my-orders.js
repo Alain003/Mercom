@@ -71,6 +71,25 @@
     if (!Array.isArray(entries) || !entries.length) return "";
     const chips = entries
       .map((entry) => {
+        if (entry.slot_kind === "model") {
+          const delta = Number(entry.price_delta)
+            ? ' <span class="delta">' + Layout.formatDelta(entry.price_delta) + "</span>"
+            : "";
+          if (entry.slot_type === "part") {
+            return (
+              '<span class="sel-chip sel-chip-model"><b>' + esc(entry.slot_label) +
+              "</b> Pièce 3D · " + esc(entry.label || "variante") + delta + "</span>"
+            );
+          }
+          return (
+            '<span class="sel-chip sel-chip-model">' +
+            '<span class="swatch-dot" style="background:' +
+            esc(entry.color || entry.value || "#ffffff") + '"></span>' +
+            "<b>" + esc(entry.slot_label) + "</b> Texte 3D « " +
+            esc(entry.text || "") + " » — " + esc(entry.label || entry.color || "") +
+            delta + "</span>"
+          );
+        }
         if (entry.slot_type === "image" && entry.url) {
           return (
             '<span class="sel-chip">' +

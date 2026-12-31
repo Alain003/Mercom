@@ -11,6 +11,10 @@
   let product = null;
   let media = [];
   let activeMediaId = null;
+  let lightboxEl = null;
+  let lightboxOpen = false;
+  let lightboxMediaId = null;
+  let lightboxOpener = null;
 
   function roundMoney(value) {
     return Math.round(Number(value || 0) * 100) / 100;
@@ -64,6 +68,24 @@
     );
   }
 
+  function stageZoomButton(item) {
+    const isVideo = item.kind === "video";
+    const label = isVideo
+      ? "Afficher la vidéo en plein écran"
+      : "Afficher l'image en plein écran";
+    return (
+      '<button type="button" class="simple-stage-zoom" data-zoom aria-label="' +
+      label +
+      '" title="' +
+      label +
+      '">' +
+      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/>' +
+      '<path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>' +
+      "</svg></button>"
+    );
+  }
+
   function stageHtml() {
     const item = activeMedia();
     if (!item) {
@@ -73,7 +95,8 @@
       return (
         '<video class="simple-stage-media" src="' +
         esc(item.url) +
-        '" controls playsinline preload="metadata"></video>'
+        '" controls playsinline preload="metadata"></video>' +
+        stageZoomButton(item)
       );
     }
     return (
@@ -81,8 +104,192 @@
       esc(item.url) +
       '" alt="' +
       esc(product.nom) +
-      '">'
+      '">' +
+      stageZoomButton(item)
     );
+  }
+
+  function lightboxMedia() {
+    return media.find((item) => item.id === lightboxMediaId) || activeMedia();
+  }
+
+  function ensureLightbox() {
+    if (lightboxEl) return lightboxEl;
+    lightboxEl = document.createElement("div");
+    lightboxEl.className = "lightbox hidden";
+    lightboxEl.setAttribute("role", "dialog");
+    lightboxEl.setAttribute("aria-modal", "true");
+    lightboxEl.setAttribute("aria-label", "Aperçu du produit en plein écran");
+    lightboxEl.innerHTML =
+      '<button type="button" class="lightbox-close" data-lightbox-close aria-label="Fermer la visionneuse" title="Fermer (Échap)">' +
+      '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>' +
+      "</button>" +
+      '<button type="button" class="lightbox-nav lightbox-prev" data-lightbox-prev aria-label="Média précédent" title="Précédent (←)">' +
+      '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>' +
+      "</button>" +
+      '<button type="button" class="lightbox-nav lightbox-next" data-lightbox-next aria-label="Média suivant" title="Suivant (→)">' +
+      '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>' +
+      "</button>" +
+      '<figure class="lightbox-figure">' +
+      '<div class="lightbox-media-host"></div>' +
+      '<figcaption class="lightbox-caption">' +
+      '<span class="lightbox-name"></span>' +
+      '<span class="lightbox-count" aria-live="polite"></span>' +
+      "</figcaption></figure>";
+    document.body.appendChild(lightboxEl);
+    lightboxEl.addEventListener("click", (event) => {
+      if (event.target === lightboxEl) {
+        closeLightbox();
+        return;
+      }
+      if (event.target.closest("[data-lightbox-close]")) {
+        closeLightbox();
+        return;
+      }
+      if (event.target.closest("[data-lightbox-prev]")) {
+        stepLightbox(-1);
+        return;
+      }
+      if (event.target.closest("[data-lightbox-next]")) {
+        stepLightbox(1);
+      }
+    });
+    return lightboxEl;
+  }
+
+  function renderLightbox() {
+    if (!lightboxEl || !lightboxOpen) return;
+    const item = lightboxMedia();
+    if (!item) {
+      closeLightbox();
+      return;
+    }
+    const mediaHost = lightboxEl.querySelector(".lightbox-media-host");
+    mediaHost.innerHTML = "";
+    if (item.kind === "video") {
+      const video = document.createElement("video");
+      video.className = "lightbox-media";
+      video.src = item.url;
+      video.controls = true;
+      video.playsInline = true;
+      video.preload = "metadata";
+      video.setAttribute("aria-label", product.nom);
+      mediaHost.appendChild(video);
+    } else {
+      const img = document.createElement("img");
+      img.className = "lightbox-media";
+      img.src = item.url;
+      img.alt = product.nom;
+      img.decoding = "async";
+      mediaHost.appendChild(img);
+    }
+    const nameEl = lightboxEl.querySelector(".lightbox-name");
+    if (nameEl) nameEl.textContent = product.nom || "";
+    const countEl = lightboxEl.querySelector(".lightbox-count");
+    if (countEl) {
+      const index = media.findIndex((entry) => entry.id === item.id);
+      if (media.length > 1 && index >= 0) {
+        countEl.textContent = index + 1 + " / " + media.length;
+        countEl.classList.remove("hidden");
+      } else {
+        countEl.textContent = "";
+        countEl.classList.add("hidden");
+      }
+    }
+    lightboxEl.querySelectorAll(".lightbox-nav").forEach((btn) => {
+      btn.classList.toggle("hidden", media.length <= 1);
+    });
+  }
+
+  function onLightboxKeydown(event) {
+    if (!lightboxOpen) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeLightbox();
+      return;
+    }
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      stepLightbox(-1);
+      return;
+    }
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      stepLightbox(1);
+      return;
+    }
+    if (event.key === "Tab") {
+      const focusables = Array.from(
+        lightboxEl.querySelectorAll("button:not(.hidden), video")
+      );
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  }
+
+  function openLightbox(mediaId) {
+    const target = media.find((item) => item.id === mediaId) || activeMedia();
+    if (!target) return;
+    if (lightboxOpen) {
+      lightboxMediaId = target.id;
+      renderLightbox();
+      return;
+    }
+    lightboxOpener =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    document.querySelectorAll("#simple-stage video").forEach((video) => video.pause());
+    if (target.id !== activeMediaId) {
+      activeMediaId = target.id;
+      updateStage();
+    }
+    lightboxMediaId = target.id;
+    ensureLightbox();
+    lightboxOpen = true;
+    lightboxEl.classList.remove("hidden");
+    document.body.classList.add("lightbox-open");
+    renderLightbox();
+    document.addEventListener("keydown", onLightboxKeydown);
+    const closeBtn = lightboxEl.querySelector("[data-lightbox-close]");
+    if (closeBtn) closeBtn.focus();
+  }
+
+  function closeLightbox() {
+    if (!lightboxEl || !lightboxOpen) return;
+    lightboxOpen = false;
+    lightboxMediaId = null;
+    lightboxEl.classList.add("hidden");
+    document.body.classList.remove("lightbox-open");
+    const mediaHost = lightboxEl.querySelector(".lightbox-media-host");
+    if (mediaHost) mediaHost.innerHTML = "";
+    document.removeEventListener("keydown", onLightboxKeydown);
+    if (lightboxOpener && document.contains(lightboxOpener)) {
+      lightboxOpener.focus();
+    } else {
+      const fallback = document.querySelector("#simple-stage .simple-stage-zoom");
+      if (fallback) fallback.focus();
+    }
+    lightboxOpener = null;
+  }
+
+  function stepLightbox(delta) {
+    if (!lightboxOpen || media.length <= 1) return;
+    const current = lightboxMedia();
+    const currentIndex = media.findIndex((item) => item.id === current?.id);
+    const nextIndex = (Math.max(0, currentIndex) + delta + media.length) % media.length;
+    const nextItem = media[nextIndex];
+    if (!nextItem) return;
+    lightboxMediaId = nextItem.id;
+    activeMediaId = nextItem.id;
+    updateStage();
+    renderLightbox();
   }
 
   function thumbsHtml() {
@@ -284,6 +491,17 @@
         updateStage();
       });
     });
+
+    const stage = document.getElementById("simple-stage");
+    if (stage) {
+      stage.addEventListener("click", (event) => {
+        const zoomButton = event.target.closest("[data-zoom]");
+        const isStageImage = Boolean(event.target.closest("img.simple-stage-media"));
+        if (!zoomButton && !isStageImage) return;
+        const item = activeMedia();
+        if (item) openLightbox(item.id);
+      });
+    }
 
     function refreshTotals() {
       let qty = parseInt(qtyInput.value, 10);

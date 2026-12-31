@@ -118,6 +118,27 @@ test("produit simple : création, médias, fiche publique et commande", async ({
     await publicPage.locator(".simple-thumb").nth(0).click();
     await expect(publicPage.locator(".simple-thumb").nth(0)).toHaveClass(/is-active/);
     await expect(stageImage).not.toHaveAttribute("src", initialStageSrc);
+    const activeStageSrc = await stageImage.getAttribute("src");
+
+    // Visionneuse plein écran : ouverture, navigation synchronisée, fermeture.
+    await publicPage.locator(".simple-stage-zoom").click();
+    const lightbox = publicPage.locator(".lightbox");
+    const lightboxMedia = lightbox.locator(".lightbox-media");
+    await expect(lightbox).toBeVisible();
+    await expect(lightboxMedia).toHaveAttribute("src", activeStageSrc);
+    await expect(lightbox.locator(".lightbox-count")).toHaveText("1 / 2");
+    await lightbox.locator(".lightbox-next").click();
+    await expect(lightbox.locator(".lightbox-count")).toHaveText("2 / 2");
+    await expect(lightboxMedia).not.toHaveAttribute("src", activeStageSrc);
+    await expect(publicPage.locator(".simple-thumb").nth(1)).toHaveClass(/is-active/);
+    await expect(stageImage).toHaveAttribute("src", await lightboxMedia.getAttribute("src"));
+    await publicPage.keyboard.press("Escape");
+    await expect(lightbox).toBeHidden();
+    await stageImage.click();
+    await expect(lightbox).toBeVisible();
+    await lightbox.click({ position: { x: 5, y: 5 } });
+    await expect(lightbox).toBeHidden();
+
     await publicPage.fill("#simple-qty", "2");
     await expect(publicPage.locator("#simple-qty-echo")).toHaveText("2");
     await expect(publicPage.locator("#simple-total")).toContainText(/360\s*MGA/);

@@ -8,8 +8,16 @@ import {
   DEFAULT_IMAGE_TRANSFORM,
   normalizeImageTransform,
 } from "./image-transform.js";
+import {
+  defaultModelOption,
+  modelEntriesFromSelections,
+  modelSelectionsPayload,
+  modelSelectionDelta,
+  normalizeModelText,
+} from "./model-elements.js";
 
 const SLOT_TYPE_LABELS = { color: "Couleur", finish: "Finition", image: "Image client" };
+const MODEL_SLOT_LABELS = { part: "Pièce 3D", text: "Texte 3D" };
 const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
 const MAX_IMAGE_LAYERS = 4;
 const DRAFT_PREFIX = "forma3d_draft_v1:";
@@ -23,8 +31,11 @@ const shareCode = params.get("share") || "";
 
 let product = null;
 let slots = [];
+let modelSlots = [];
 let selections = new Map();
+let modelSelections = new Map();
 let viewer = null;
+let modelTextTimer = null;
 let currentTotals = { subtotal: 0, tvaRate: 0, tvaAmount: 0, total: 0 };
 let lastSavedConfig = null;
 
@@ -55,6 +66,39 @@ function selectedOption(slot) {
   const selection = selections.get(slot.id);
   if (!selection || selection.option_id == null) return null;
   return slot.options.find((opt) => opt.id === selection.option_id) || null;
+}
+
+function modelSelectionOf(slot) {
+  return modelSelections.get(slot.id) || {};
+}
+
+function selectedModelOption(slot) {
+  const selection = modelSelectionOf(slot);
+  if (selection.option_id != null) {
+    const option = (slot.options || []).find((opt) => opt.id === selection.option_id);
+    if (option) return option;
+  }
+  return defaultModelOption(slot);
+}
+
+function modelTextValue(slot) {
+  const selection = modelSelections.get(slot.id);
+  return selection && typeof selection.text === "string" ? selection.text : "";
+}
+
+function cloneModelSelection(selection) {
+  return {
+    option_id: selection && selection.option_id != null ? selection.option_id : null,
+    text: selection && typeof selection.text === "string" ? selection.text : "",
+  };
+}
+
+function cloneModelSelections() {
+  const snapshot = {};
+  for (const [slotId, selection] of modelSelections.entries()) {
+    snapshot[slotId] = cloneModelSelection(selection);
+  }
+  return snapshot;
 }
 
 function normalizeOpacity(value) {
@@ -564,6 +608,7 @@ function computeSubtotal() {
       if (option) subtotal += Number(option.price_delta || 0);
     }
   }
+  subtotal += Number(modelSelectionDelta(modelSlots, modelSelections) || 0);
   return roundMoney(subtotal);
 }
 
@@ -716,7 +761,7 @@ function snapshotSelections() {
   for (const [slotId, selection] of selections.entries()) {
     snapshot[slotId] = cloneSelection(selection);
   }
-  return snapshot;
+  return { slots: snapshot, model: cloneModelSelections() };
 }
 
 function updateHistoryButtons() {
@@ -743,10 +788,16 @@ function recordHistory(before, coalesceKey = null) {
 }
 
 async function restoreHistorySnapshot(snapshot) {
+  const slotSnapshot = snapshot && snapshot.slots ? snapshot.slots : snapshot || {};
   selections.clear();
-  for (const key of Object.keys(snapshot)) {
-    const selection = cloneSelection(snapshot[key]);
+  for (const key of Object.keys(slotSnapshot)) {
+    const selection = cloneSelection(slotSnapshot[key]);
     if (selection) selections.set(Number(key), selection);
+  }
+  modelSelections.clear();
+  const modelSnapshot = snapshot && snapshot.model ? snapshot.model : {};
+  for (const key of Object.keys(modelSnapshot)) {
+    modelSelections.set(Number(key), cloneModelSelection(modelSnapshot[key]));
   }
   if (viewer) {
     try {
@@ -782,6 +833,24 @@ async function redoHistory() {
   await restoreHistorySnapshot(snapshot);
 }
 
+async function applyModelSelectionsToViewer() {
+  if (!viewer || typeof viewer.applyModelSelections !== "function") return;
+  const entries = modelEntriesFromSelections(modelSlots, modelSelections);
+  await viewer.applyModelSelections(entries);
+}
+
+function scheduleModelViewerUpdate() {
+  if (modelTextTimer) clearTimeout(modelTextTimer);
+  modelTextTimer = setTimeout(async () => {
+    modelTextTimer = null;
+    try {
+      await applyModelSelectionsToViewer();
+    } catch (err) {
+      toast("Impossible d'afficher l'élément 3D", "error");
+    }
+  }, 140);
+}
+
 async function applyAllToViewer() {
   if (!viewer) return;
   let changed = false;
@@ -809,6 +878,11 @@ async function applyAllToViewer() {
   if (changed) {
     renderControls();
     updatePrice(false);
+  }
+  try {
+    await applyModelSelectionsToViewer();
+  } catch (err) {
+    toast("Impossible d'afficher les éléments 3D", "error");
   }
 }
 
@@ -949,6 +1023,86 @@ function stockText() {
   return product.stock_quantity + " unité" + (product.stock_quantity > 1 ? "s" : "") + " en stock";
 }
 
+function modelSlotHtml(slot) {
+  const type = slot.slot_type === "text" ? "text" : "part";
+  const current = selectedModelOption(slot);
+  const options = slot.options || [];
+  let body;
+  if (type === "part") {
+    if (!options.length) {
+      body = '<p class="field-hint">Aucune variante 3D disponible pour cet emplacement.</p>';
+    } else {
+      body =
+        '<div class="model-part-options">' +
+        options
+          .map((opt) => {
+            const selected = current && current.id === opt.id;
+            const delta = Number(opt.price_delta)
+              ? '<span class="delta">' + deltaTxt(opt.price_delta) + "</span>"
+              : "";
+            return (
+              '<button type="button" class="model-part-option' +
+              (selected ? " selected" : "") +
+              '" data-action="model-option" data-slot-id="' + slot.id +
+              '" data-option-id="' + opt.id +
+              '" aria-pressed="' + (selected ? "true" : "false") + '">' +
+              "<span>" + esc(opt.label) + "</span>" + delta + "</button>"
+            );
+          })
+          .join("") +
+        "</div>";
+    }
+  } else {
+    const max = Math.max(1, Number(slot.max_length) || 12);
+    const text = modelTextValue(slot);
+    const length = Array.from(text).length;
+    const swatches = options
+      .map((opt) => {
+        const selected = current && current.id === opt.id;
+        const label = opt.label + deltaTxt(opt.price_delta);
+        return (
+          '<button type="button" class="swatch' + (selected ? " selected" : "") +
+          '" style="--sw:' + esc(opt.value) + '" data-action="model-text-color" data-slot-id="' +
+          slot.id + '" data-option-id="' + opt.id + '" title="' + esc(label) +
+          '" aria-label="' + esc(label) + '"></button>'
+        );
+      })
+      .join("");
+    body =
+      '<label class="field-label" for="model-text-' + slot.id + '">Texte à afficher</label>' +
+      '<input class="input model-text-input" id="model-text-' + slot.id +
+      '" type="text" data-action="model-text" data-slot-id="' + slot.id +
+      '" maxlength="' + max + '" value="' + esc(text) +
+      '" placeholder="Votre texte…" autocomplete="off">' +
+      '<div class="model-text-meta"><span class="field-hint model-text-count" data-model-count="' +
+      slot.id + '">' + length + " / " + max + "</span>" +
+      (current
+        ? '<span class="control-selected">Couleur : <b>' + esc(current.label) + "</b>" +
+          (Number(current.price_delta)
+            ? " (" + deltaTxt(current.price_delta) + ")"
+            : "") + "</span>"
+        : "") +
+      "</div>" +
+      (options.length
+        ? '<div class="swatches model-text-colors">' + swatches + "</div>"
+        : '<p class="field-hint">Aucune couleur de texte disponible.</p>');
+  }
+  return (
+    '<div class="control-group model-control" data-model-group="' + slot.id + '">' +
+    '<div class="control-head"><span class="control-label">' +
+    esc(slot.label || MODEL_SLOT_LABELS[type]) +
+    '</span><span class="model-badge">' + MODEL_SLOT_LABELS[type] + "</span></div>" +
+    body +
+    "</div>"
+  );
+}
+
+function updateModelGroup(slot) {
+  const controls = $("config-controls");
+  const node = controls.querySelector('[data-model-group="' + slot.id + '"]');
+  if (node) node.outerHTML = modelSlotHtml(slot);
+}
+
 function renderControls() {
   const outOfStock = product.stock_quantity === 0;
   const brief =
@@ -964,9 +1118,14 @@ function renderControls() {
 
   const groups = slots.length
     ? slots.map(slotHtml).join("")
-    : '<div class="control-group"><div class="info-box">Ce produit n\'a pas encore de surfaces personnalisables. Vous pouvez tout de même demander un devis.</div></div>';
+    : modelSlots.length
+      ? ""
+      : '<div class="control-group"><div class="info-box">Ce produit n\'a pas encore de surfaces personnalisables. Vous pouvez tout de mǦme demander un devis.</div></div>';
+  const modelGroups = modelSlots.length
+    ? '<div class="model-controls">' + modelSlots.map(modelSlotHtml).join("") + "</div>"
+    : "";
 
-  $("config-controls").innerHTML = brief + groups;
+  $("config-controls").innerHTML = brief + groups + modelGroups;
 }
 
 function updateGroup(slot) {
@@ -988,7 +1147,19 @@ function renderProductHeader() {
   }
 }
 
+function initDefaultModelSelections() {
+  for (const slot of modelSlots) {
+    if (modelSelections.has(slot.id)) continue;
+    const option = defaultModelOption(slot);
+    modelSelections.set(slot.id, {
+      option_id: option ? option.id : null,
+      text: "",
+    });
+  }
+}
+
 function initDefaultSelections() {
+  initDefaultModelSelections();
   for (const slot of slots) {
     if (selections.has(slot.id)) continue;
     if (slot.slot_type === "color" || slot.slot_type === "finish") {
@@ -1008,8 +1179,33 @@ function initDefaultSelections() {
   }
 }
 
+function applyConfigModelSelections(entries) {
+  for (const entry of entries) {
+    if (!entry || entry.slot_kind !== "model") continue;
+    const slot = modelSlots.find((s) => s.id === Number(entry.slot_id));
+    if (!slot) continue;
+    const options = slot.options || [];
+    let option = null;
+    if (entry.option_id != null) {
+      option = options.find((opt) => opt.id === Number(entry.option_id)) || null;
+    }
+    if (!option && slot.slot_type === "text" && entry.color) {
+      option = options.find((opt) => opt.value === entry.color) || null;
+    }
+    if (!option) option = defaultModelOption(slot);
+    const max = Math.max(1, Number(slot.max_length) || 60);
+    const rawText = typeof entry.text === "string" ? entry.text : "";
+    const text = Array.from(rawText.trim()).slice(0, max).join("");
+    modelSelections.set(slot.id, {
+      option_id: option ? option.id : null,
+      text,
+    });
+  }
+}
+
 function applyConfigSelections(entries) {
   if (!Array.isArray(entries)) return;
+  applyConfigModelSelections(entries);
   for (const entry of entries) {
     let slot = slots.find((s) => s.id === entry.slot_id);
     if (!slot) {
@@ -1155,9 +1351,25 @@ function saveDraftNow() {
       const serialized = serializeSelectionForDraft(slot, selections.get(slot.id));
       if (serialized) entries.push(serialized);
     }
+    const modelEntries = [];
+    for (const slot of modelSlots) {
+      const selection = modelSelections.get(slot.id);
+      if (!selection) continue;
+      modelEntries.push({
+        slot_id: slot.id,
+        option_id: selection.option_id != null ? selection.option_id : null,
+        text: typeof selection.text === "string" ? selection.text : "",
+      });
+    }
     window.localStorage.setItem(
       draftStorageKey(product.id),
-      JSON.stringify({ v: 1, product_id: product.id, saved_at: Date.now(), selections: entries })
+      JSON.stringify({
+        v: 1,
+        product_id: product.id,
+        saved_at: Date.now(),
+        selections: entries,
+        model_selections: modelEntries,
+      })
     );
   } catch (err) {
     /* stockage local indisponible */
@@ -1185,13 +1397,39 @@ function readDraft(productId) {
     if (!raw) return null;
     const data = JSON.parse(raw);
     if (!data || data.v !== 1 || Number(data.product_id) !== Number(productId)) return null;
-    return Array.isArray(data.selections) ? data.selections : null;
+    if (!Array.isArray(data.selections)) return null;
+    return {
+      selections: data.selections,
+      model_selections: Array.isArray(data.model_selections) ? data.model_selections : [],
+    };
   } catch (err) {
     return null;
   }
 }
 
-function applyDraftSelections(entries) {
+function applyDraftModelSelections(entries) {
+  if (!Array.isArray(entries)) return;
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const slot = modelSlots.find((s) => s.id === Number(entry.slot_id));
+    if (!slot) continue;
+    const options = slot.options || [];
+    let option =
+      entry.option_id != null
+        ? options.find((opt) => opt.id === Number(entry.option_id)) || null
+        : null;
+    if (!option) option = defaultModelOption(slot);
+    const max = Math.max(1, Number(slot.max_length) || 60);
+    const rawText = typeof entry.text === "string" ? entry.text : "";
+    const text = Array.from(rawText.trim()).slice(0, max).join("");
+    modelSelections.set(slot.id, { option_id: option ? option.id : null, text });
+  }
+}
+
+function applyDraftSelections(draft) {
+  const entries = Array.isArray(draft) ? draft : draft && Array.isArray(draft.selections) ? draft.selections : [];
+  const modelEntries = Array.isArray(draft) ? [] : draft && Array.isArray(draft.model_selections) ? draft.model_selections : [];
+  applyDraftModelSelections(modelEntries);
   if (!Array.isArray(entries)) return;
   for (const entry of entries) {
     if (!entry || typeof entry !== "object") continue;
@@ -1248,7 +1486,8 @@ function applyDraftSelections(entries) {
 
 function saveConfiguration() {
   const payload = buildSelectionsPayload();
-  const key = JSON.stringify(payload);
+  const modelPayload = modelSelectionsPayload(modelSlots, modelSelections);
+  const key = JSON.stringify({ selections: payload, model_selections: modelPayload });
   if (
     lastSavedConfig &&
     lastSavedConfig.productId === product.id &&
@@ -1258,7 +1497,7 @@ function saveConfiguration() {
   }
   return window.API.api("/configurations", {
     method: "POST",
-    body: { product_id: product.id, selections: payload },
+    body: { product_id: product.id, selections: payload, model_selections: modelPayload },
   }).then((cfg) => {
     lastSavedConfig = { productId: product.id, key, shareCode: cfg.share_code };
     return cfg;
@@ -1352,6 +1591,31 @@ function selectionSummaryHtml() {
     chips.push(
       '<span class="sel-chip">' + dot + "<b>" + esc(slot.label) + "</b> " +
       esc(option.label) + delta + "</span>"
+    );
+  }
+  for (const slot of modelSlots) {
+    const option = selectedModelOption(slot);
+    if (slot.slot_type === "part") {
+      if (!option) continue;
+      const delta = Number(option.price_delta)
+        ? '<span class="delta">' + deltaTxt(option.price_delta) + "</span>"
+        : "";
+      chips.push(
+        '<span class="sel-chip sel-chip-model"><b>' + esc(slot.label) +
+        "</b> Pièce 3D · " + esc(option.label) + delta + "</span>"
+      );
+      continue;
+    }
+    if (slot.slot_type !== "text") continue;
+    const text = normalizeModelText(modelTextValue(slot), slot.max_length);
+    if (!text || !option) continue;
+    const delta = Number(option.price_delta)
+      ? '<span class="delta">' + deltaTxt(option.price_delta) + "</span>"
+      : "";
+    chips.push(
+      '<span class="sel-chip sel-chip-model"><span class="swatch-dot" style="background:' +
+      esc(option.value) + '"></span><b>' + esc(slot.label) + "</b> Texte 3D « " +
+      esc(text) + " » — " + esc(option.label) + delta + "</span>"
     );
   }
   return chips.length ? '<div class="sel-list">' + chips.join("") + "</div>" : "";
@@ -1635,6 +1899,22 @@ async function uploadImageLayer(slot, file) {
   return true;
 }
 
+function handleModelSelectionClick(action, slot, optionId) {
+  const option = (slot.options || []).find((opt) => opt.id === optionId);
+  if (!option) return;
+  const before = snapshotSelections();
+  const previous = modelSelectionOf(slot);
+  modelSelections.set(slot.id, {
+    option_id: option.id,
+    text: typeof previous.text === "string" ? previous.text : "",
+  });
+  recordHistory(before);
+  updateModelGroup(slot);
+  updatePrice();
+  saveDraftSoon();
+  scheduleModelViewerUpdate();
+}
+
 function bindControls() {
   const controls = $("config-controls");
 
@@ -1642,6 +1922,11 @@ function bindControls() {
     const btn = event.target.closest("[data-action]");
     if (!btn || btn.disabled) return;
     const action = btn.dataset.action;
+    if (action === "model-option" || action === "model-text-color") {
+      const modelSlot = modelSlots.find((s) => s.id === Number(btn.dataset.slotId));
+      if (modelSlot) handleModelSelectionClick(action, modelSlot, Number(btn.dataset.optionId));
+      return;
+    }
     const slotId = Number(btn.dataset.slotId);
     const slot = slots.find((s) => s.id === slotId);
     if (!slot) return;
@@ -1890,6 +2175,29 @@ function bindControls() {
   });
 
   controls.addEventListener("input", (event) => {
+    const modelText = event.target.closest('input[data-action="model-text"]');
+    if (modelText) {
+      const slot = modelSlots.find((s) => s.id === Number(modelText.dataset.slotId));
+      if (!slot) return;
+      const max = Math.max(1, Number(slot.max_length) || 12);
+      const chars = Array.from(modelText.value || "");
+      if (chars.length > max) modelText.value = chars.slice(0, max).join("");
+      const value = modelText.value;
+      const before = snapshotSelections();
+      const previous = modelSelectionOf(slot);
+      modelSelections.set(slot.id, {
+        option_id: previous.option_id != null ? previous.option_id : (selectedModelOption(slot) || {}).id ?? null,
+        text: value,
+      });
+      recordHistory(before, "model-text:" + slot.id);
+      const control = modelText.closest(".model-control");
+      const count = control ? control.querySelector(".model-text-count") : null;
+      if (count) count.textContent = Array.from(value).length + " / " + max;
+      updatePrice(false);
+      saveDraftSoon();
+      scheduleModelViewerUpdate();
+      return;
+    }
     const searchInput = event.target.closest('input[data-action="preset-search"]');
     if (searchInput) {
       const slotId = Number(searchInput.dataset.slotId);
@@ -2122,6 +2430,11 @@ async function exportModel() {
   btn.disabled = true;
   btn.textContent = "Préparation de l'export…";
   try {
+    if (modelTextTimer) {
+      clearTimeout(modelTextTimer);
+      modelTextTimer = null;
+    }
+    await applyModelSelectionsToViewer();
     const blob = await viewer.exportGLB();
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -2232,6 +2545,7 @@ async function init() {
       return;
     }
     slots = product.slots || [];
+    modelSlots = product.model_slots || [];
     let viewerError = "";
     try {
       viewer = new ProductViewer($("viewer"));

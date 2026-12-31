@@ -1,3 +1,4 @@
+import math
 import re
 import uuid
 from pathlib import Path
@@ -6,8 +7,27 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from .. import config
 from ..database import get_db
-from ..glb import GLBError, list_materials
-from ..schemas import CustomizationIn, ProductIn, ProductUpdate
+from ..glb import (
+    GLBError,
+    list_materials,
+    list_materials_from_file,
+    list_nodes,
+    list_nodes_from_file,
+)
+from ..model_slots import (
+    get_model_slots,
+    serialize_option,
+    transform_to_json,
+)
+from ..schemas import (
+    CustomizationIn,
+    ModelOptionUpdate,
+    ModelSlotIn,
+    ModelSlotUpdate,
+    ProductIn,
+    ProductUpdate,
+    TextOptionIn,
+)
 from ..security import get_current_user_optional, require_merchant
 from .uploads import validate_image_bytes, validate_video_bytes
 
@@ -18,23 +38,42 @@ HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 PRODUCT_SELECT = (
     "SELECT p.*, u.nom AS merchant_nom, "
     "(SELECT pm.filename FROM product_media pm WHERE pm.product_id = p.id "
-    "ORDER BY pm.is_thumbnail DESC, pm.position, pm.id LIMIT 1) AS thumbnail_filename, "
+    "ORDER BY pm.is_thumbnail DESC, pm.position, pm.id LIMIT 1) AS media_thumbnail_filename, "
     "(SELECT pm.kind FROM product_media pm WHERE pm.product_id = p.id "
-    "ORDER BY pm.is_thumbnail DESC, pm.position, pm.id LIMIT 1) AS thumbnail_kind, "
-    "(SELECT COUNT(*) FROM product_media pm WHERE pm.product_id = p.id) AS media_count "
+    "ORDER BY pm.is_thumbnail DESC, pm.position, pm.id LIMIT 1) AS media_thumbnail_kind, "
+    "(SELECT COUNT(*) FROM product_media pm WHERE pm.product_id = p.id) AS media_count, "
+    "(SELECT COUNT(*) FROM customization_slots cs WHERE cs.product_id = p.id) AS slots_count, "
+    "(SELECT COUNT(*) FROM orders o JOIN configurations c ON c.id = o.configuration_id "
+    "WHERE c.product_id = p.id AND o.status = 'pending') AS pending_orders "
     "FROM products p JOIN users u ON u.id = p.merchant_id "
 )
 
 
 def _product_base(row: dict) -> dict:
-    thumbnail_filename = row.get("thumbnail_filename")
+    product_type = row.get("product_type") or "customizable"
+    media_thumbnail_filename = row.get("media_thumbnail_filename")
+    own_thumbnail_filename = (row.get("thumbnail_filename") or "").strip()
+    if product_type == "simple":
+        thumbnail_url = (
+            f"/api/uploads/media/{media_thumbnail_filename}"
+            if media_thumbnail_filename
+            else None
+        )
+        thumbnail_kind = row.get("media_thumbnail_kind") if media_thumbnail_filename else None
+    else:
+        thumbnail_url = (
+            f"/api/uploads/thumbnails/{own_thumbnail_filename}"
+            if own_thumbnail_filename
+            else None
+        )
+        thumbnail_kind = "image" if own_thumbnail_filename else None
     return {
         "id": row["id"],
         "merchant_id": row["merchant_id"],
         "nom": row["nom"],
         "description": row["description"],
         "categorie": row["categorie"],
-        "product_type": row.get("product_type") or "customizable",
+        "product_type": product_type,
         "base_price": float(row["base_price"]),
         "tva_rate": float(row.get("tva_rate") or 0),
         "stock_quantity": (
@@ -43,12 +82,10 @@ def _product_base(row: dict) -> dict:
         "is_published": bool(row["is_published"]),
         "has_model": bool(row["glb_filename"]),
         "model_url": f"/api/models/{row['glb_filename']}" if row["glb_filename"] else None,
-        "has_media": bool(thumbnail_filename),
+        "has_media": bool(media_thumbnail_filename),
         "media_count": int(row.get("media_count") or 0),
-        "thumbnail_url": (
-            f"/api/uploads/media/{thumbnail_filename}" if thumbnail_filename else None
-        ),
-        "thumbnail_kind": row.get("thumbnail_kind") if thumbnail_filename else None,
+        "thumbnail_url": thumbnail_url,
+        "thumbnail_kind": thumbnail_kind,
         "merchant_nom": row.get("merchant_nom", ""),
         "created_at": row["created_at"],
     }
@@ -162,30 +199,114 @@ def _get_owned_product(db, product_id: int, merchant_id: int) -> dict:
     return product
 
 
+def _get_owned_model_slot(db, product_id: int, slot_id: int) -> dict:
+    row = db.execute(
+        "SELECT * FROM model_slots WHERE id = ? AND product_id = ?",
+        (slot_id, product_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Emplacement 3D introuvable")
+    return dict(row)
+
+
+def _validate_model_slot_nodes(
+    product: dict, anchor_name: str, replace_node_name: str
+) -> tuple[str, str]:
+    if not product.get("glb_filename"):
+        raise HTTPException(status_code=400, detail="Importez d'abord un modèle .glb")
+    path = config.MODELS_DIR / product["glb_filename"]
+    try:
+        nodes = list_nodes_from_file(path)
+    except (OSError, GLBError):
+        raise HTTPException(status_code=400, detail="Impossible de lire le modèle 3D importé")
+    names = {node["name"] for node in nodes}
+    anchor = anchor_name.strip()
+    if not anchor:
+        raise HTTPException(status_code=400, detail="Le nom de l'ancre est requis")
+    if anchor not in names:
+        raise HTTPException(
+            status_code=400,
+            detail=f"L'ancre « {anchor} » n'existe pas dans le modèle 3D",
+        )
+    replace = replace_node_name.strip()
+    if replace:
+        if replace == anchor:
+            raise HTTPException(
+                status_code=400,
+                detail="Le nœud à remplacer doit être différent de l'ancre",
+            )
+        if replace not in names:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Le nœud à remplacer « {replace} » n'existe pas dans le modèle 3D",
+            )
+    return anchor, replace
+
+
+def _require_model_label(value: str, fallback: str = "") -> str:
+    label = value.strip()
+    if not label:
+        label = fallback.strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="Le libellé est requis")
+    if len(label) > 80:
+        raise HTTPException(
+            status_code=400, detail="Libellé trop long (80 caractères maximum)"
+        )
+    return label
+
+
+def _validate_text_settings(max_length: int) -> int:
+    if max_length > config.MAX_MODEL_TEXT_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Longueur de texte trop élevée "
+                f"({config.MAX_MODEL_TEXT_LENGTH} caractères maximum)"
+            ),
+        )
+    return max_length
+
+
+def _promote_default_model_option(db, slot_id: int) -> None:
+    row = db.execute(
+        "SELECT id FROM model_slot_options WHERE slot_id = ? AND is_active = 1 "
+        "ORDER BY position, id LIMIT 1",
+        (slot_id,),
+    ).fetchone()
+    if row is not None:
+        db.execute(
+            "UPDATE model_slot_options SET is_default = 1 WHERE id = ?", (row["id"],)
+        )
+
+
+def _model_slot_by_id(db, product_id: int, slot_id: int) -> dict:
+    slots = get_model_slots(db, product_id)
+    for slot in slots:
+        if slot["id"] == slot_id:
+            return slot
+    raise HTTPException(status_code=404, detail="Emplacement 3D introuvable")
+
+
 @router.get("")
 def list_products(q: str = "", categorie: str = ""):
+    query = q.strip().lower()
+    category = categorie.strip().lower()
+    items = []
     with get_db() as db:
         rows = db.execute(
             PRODUCT_SELECT
             + "WHERE p.is_published = 1 ORDER BY p.created_at DESC, p.id DESC"
         ).fetchall()
-    query = q.strip().lower()
-    category = categorie.strip().lower()
-    items = []
-    for row in rows:
-        row = dict(row)
-        if query and query not in f"{row['nom']} {row['description']} {row['categorie']}".lower():
-            continue
-        if category and row["categorie"].lower() != category:
-            continue
-        data = _product_base(row)
-        with get_db() as db:
-            count = db.execute(
-                "SELECT COUNT(*) FROM customization_slots WHERE product_id = ?",
-                (row["id"],),
-            ).fetchone()[0]
-        data["has_slots"] = bool(count)
-        items.append(data)
+        for row in rows:
+            row = dict(row)
+            if query and query not in f"{row['nom']} {row['description']} {row['categorie']}".lower():
+                continue
+            if category and row["categorie"].lower() != category:
+                continue
+            data = _product_base(row)
+            data["has_slots"] = bool(row["slots_count"])
+            items.append(data)
     return items
 
 
@@ -200,15 +321,9 @@ def list_my_products(user: dict = Depends(require_merchant)):
         for row in rows:
             row = dict(row)
             data = _product_base(row)
-            data["slots_count"] = db.execute(
-                "SELECT COUNT(*) FROM customization_slots WHERE product_id = ?", (row["id"],)
-            ).fetchone()[0]
-            data["has_slots"] = bool(data["slots_count"])
-            data["pending_orders"] = db.execute(
-                "SELECT COUNT(*) FROM orders o JOIN configurations c ON c.id = o.configuration_id "
-                "WHERE c.product_id = ? AND o.status = 'pending'",
-                (row["id"],),
-            ).fetchone()[0]
+            data["slots_count"] = row["slots_count"]
+            data["has_slots"] = bool(row["slots_count"])
+            data["pending_orders"] = row["pending_orders"]
             items.append(data)
     return items
 
@@ -238,6 +353,7 @@ def create_product(payload: ProductIn, user: dict = Depends(require_merchant)):
     data = _product_base(dict(row))
     data["slots"] = []
     data["media"] = []
+    data["model_slots"] = []
     return data
 
 
@@ -254,6 +370,7 @@ def get_product(product_id: int, user: dict | None = Depends(get_current_user_op
         data = _product_base(row)
         data["slots"] = _get_slots(db, product_id)
         data["media"] = _get_media(db, product_id)
+        data["model_slots"] = get_model_slots(db, product_id)
     return data
 
 
@@ -293,7 +410,7 @@ async def upload_product_preset(
     try:
         materials = {
             m["name"]
-            for m in list_materials((config.MODELS_DIR / product["glb_filename"]).read_bytes())
+            for m in list_materials_from_file(config.MODELS_DIR / product["glb_filename"])
         }
     except (OSError, GLBError):
         raise HTTPException(status_code=400, detail="Impossible de lire le modèle 3D importé")
@@ -486,6 +603,60 @@ def set_product_media_thumbnail(
     return _serialize_media(row)
 
 
+@router.post("/{product_id}/thumbnail")
+async def upload_product_thumbnail(
+    product_id: int,
+    file: UploadFile = File(...),
+    user: dict = Depends(require_merchant),
+):
+    with get_db() as db:
+        product = _get_owned_product(db, product_id, user["id"])
+        _require_customizable(product)
+
+    data = await file.read(config.MAX_IMAGE_SIZE + 1)
+    if len(data) > config.MAX_IMAGE_SIZE:
+        raise HTTPException(status_code=413, detail="Image trop volumineuse (5 Mo maximum)")
+    if not data:
+        raise HTTPException(status_code=400, detail="Fichier vide")
+    ext, _content_type = validate_image_bytes(data)
+    if ext not in ("png", "webp"):
+        raise HTTPException(
+            status_code=415, detail="Format d'image non supporté (PNG ou WebP)"
+        )
+
+    filename = f"{uuid.uuid4().hex}.{ext}"
+    config.THUMBNAILS_DIR.mkdir(parents=True, exist_ok=True)
+    path = config.THUMBNAILS_DIR / filename
+    try:
+        path.write_bytes(data)
+    except OSError:
+        raise HTTPException(status_code=500, detail="Impossible d'enregistrer la miniature")
+
+    old_filename = ""
+    try:
+        with get_db() as db:
+            product = _get_owned_product(db, product_id, user["id"])
+            _require_customizable(product)
+            old_filename = (product.get("thumbnail_filename") or "").strip()
+            db.execute(
+                "UPDATE products SET thumbnail_filename = ? WHERE id = ?",
+                (filename, product_id),
+            )
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+
+    if old_filename and old_filename != filename:
+        try:
+            (config.THUMBNAILS_DIR / old_filename).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return {
+        "thumbnail_url": f"/api/uploads/thumbnails/{filename}",
+        "thumbnail_kind": "image",
+    }
+
+
 @router.delete("/{product_id}/media/{media_id}")
 def delete_product_media(
     product_id: int, media_id: int, user: dict = Depends(require_merchant)
@@ -576,6 +747,7 @@ def update_product(
         data = _product_base(dict(row))
         data["slots"] = _get_slots(db, product_id)
         data["media"] = _get_media(db, product_id)
+        data["model_slots"] = get_model_slots(db, product_id)
     return data
 
 
@@ -610,6 +782,15 @@ def delete_product(product_id: int, user: dict = Depends(require_merchant)):
                 "SELECT filename FROM product_media WHERE product_id = ?", (product_id,)
             ).fetchall()
         ]
+        model_part_files = [
+            r["glb_filename"]
+            for r in db.execute(
+                "SELECT o.glb_filename FROM model_slot_options o "
+                "JOIN model_slots s ON s.id = o.slot_id "
+                "WHERE s.product_id = ? AND o.glb_filename != ''",
+                (product_id,),
+            ).fetchall()
+        ]
         db.execute("DELETE FROM products WHERE id = ?", (product_id,))
     for name in media:
         try:
@@ -636,6 +817,17 @@ def delete_product(product_id: int, user: dict = Depends(require_merchant)):
             (config.MODELS_DIR / product["glb_filename"]).unlink(missing_ok=True)
         except OSError:
             pass
+    own_thumbnail = (product.get("thumbnail_filename") or "").strip()
+    if own_thumbnail:
+        try:
+            (config.THUMBNAILS_DIR / own_thumbnail).unlink(missing_ok=True)
+        except OSError:
+            pass
+    for name in model_part_files:
+        try:
+            (config.MODELS_DIR / name).unlink(missing_ok=True)
+        except OSError:
+            pass
     return {"ok": True}
 
 
@@ -655,18 +847,32 @@ async def upload_model(
             raise HTTPException(status_code=400, detail="Fichier vide")
         try:
             materials = list_materials(data)
+            nodes = list_nodes(data)
         except GLBError as exc:
             raise HTTPException(status_code=400, detail=f"Modèle GLB invalide : {exc}")
         filename = f"{uuid.uuid4().hex}.glb"
         (config.MODELS_DIR / filename).write_bytes(data)
-        db.execute("UPDATE products SET glb_filename = ? WHERE id = ?", (filename, product_id))
+        db.execute(
+            "UPDATE products SET glb_filename = ?, thumbnail_filename = '' WHERE id = ?",
+            (filename, product_id),
+        )
         old_filename = product["glb_filename"]
+        old_thumbnail = (product.get("thumbnail_filename") or "").strip()
     if old_filename:
         try:
             (config.MODELS_DIR / old_filename).unlink(missing_ok=True)
         except OSError:
             pass
-    return {"model_url": f"/api/models/{filename}", "materials": materials}
+    if old_thumbnail:
+        try:
+            (config.THUMBNAILS_DIR / old_thumbnail).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return {
+        "model_url": f"/api/models/{filename}",
+        "materials": materials,
+        "nodes": nodes,
+    }
 
 
 @router.get("/{product_id}/materials")
@@ -679,11 +885,409 @@ def get_product_materials(product_id: int, user: dict = Depends(require_merchant
             raise HTTPException(status_code=404, detail="Aucun modèle importé pour ce produit")
         path = config.MODELS_DIR / filename
         try:
-            materials = list_materials(path.read_bytes())
+            materials = list_materials_from_file(path)
+            nodes = list_nodes_from_file(path)
         except (OSError, GLBError):
             raise HTTPException(status_code=404, detail="Fichier modèle introuvable ou illisible")
         slots = _get_slots(db, product_id)
-    return {"materials": materials, "slots": slots}
+        model_slots = get_model_slots(db, product_id)
+    return {
+        "materials": materials,
+        "nodes": nodes,
+        "slots": slots,
+        "model_slots": model_slots,
+    }
+
+
+@router.get("/{product_id}/model-slots")
+def list_model_slots(
+    product_id: int, user: dict | None = Depends(get_current_user_optional)
+):
+    with get_db() as db:
+        row = db.execute(
+            "SELECT id, merchant_id, is_published FROM products WHERE id = ?",
+            (product_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Produit introuvable")
+        is_owner = bool(user and user["id"] == row["merchant_id"])
+        if not row["is_published"] and not is_owner:
+            raise HTTPException(status_code=404, detail="Produit introuvable")
+        return get_model_slots(db, product_id)
+
+
+@router.post("/{product_id}/model-slots", status_code=201)
+def create_model_slot(
+    product_id: int, payload: ModelSlotIn, user: dict = Depends(require_merchant)
+):
+    with get_db() as db:
+        product = _get_owned_product(db, product_id, user["id"])
+        _require_customizable(product)
+        count = db.execute(
+            "SELECT COUNT(*) FROM model_slots WHERE product_id = ?", (product_id,)
+        ).fetchone()[0]
+        if count >= config.MAX_MODEL_SLOTS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Nombre maximum d'éléments 3D atteint ({config.MAX_MODEL_SLOTS})",
+            )
+        label = _require_model_label(payload.label)
+        anchor, replace = _validate_model_slot_nodes(
+            product, payload.anchor_name, payload.replace_node_name
+        )
+        max_length = _validate_text_settings(payload.max_length)
+        transform_json = transform_to_json(payload.transform)
+        cur = db.execute(
+            "INSERT INTO model_slots "
+            "(product_id, slot_type, label, anchor_name, replace_node_name, "
+            "transform_json, max_length, text_size, text_depth, position) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                product_id,
+                payload.slot_type,
+                label,
+                anchor,
+                replace,
+                transform_json,
+                max_length,
+                payload.text_size,
+                payload.text_depth,
+                payload.position,
+            ),
+        )
+        return _model_slot_by_id(db, product_id, cur.lastrowid)
+
+
+@router.patch("/{product_id}/model-slots/{slot_id}")
+def update_model_slot(
+    product_id: int,
+    slot_id: int,
+    payload: ModelSlotUpdate,
+    user: dict = Depends(require_merchant),
+):
+    with get_db() as db:
+        product = _get_owned_product(db, product_id, user["id"])
+        _require_customizable(product)
+        slot = _get_owned_model_slot(db, product_id, slot_id)
+        fields = payload.model_dump(exclude_unset=True)
+        if not fields:
+            return _model_slot_by_id(db, product_id, slot_id)
+        anchor_input = fields.get("anchor_name")
+        if anchor_input is None:
+            anchor_input = slot["anchor_name"]
+        replace_input = fields.get("replace_node_name")
+        if replace_input is None:
+            replace_input = slot.get("replace_node_name") or ""
+        anchor, replace = _validate_model_slot_nodes(product, anchor_input, replace_input)
+        updates = ["anchor_name = ?", "replace_node_name = ?"]
+        values: list = [anchor, replace]
+        if fields.get("label") is not None:
+            updates.append("label = ?")
+            values.append(_require_model_label(fields["label"]))
+        if fields.get("transform") is not None:
+            updates.append("transform_json = ?")
+            values.append(transform_to_json(fields["transform"]))
+        if fields.get("max_length") is not None:
+            updates.append("max_length = ?")
+            values.append(_validate_text_settings(fields["max_length"]))
+        if fields.get("text_size") is not None:
+            updates.append("text_size = ?")
+            values.append(fields["text_size"])
+        if fields.get("text_depth") is not None:
+            updates.append("text_depth = ?")
+            values.append(fields["text_depth"])
+        if fields.get("position") is not None:
+            updates.append("position = ?")
+            values.append(fields["position"])
+        updates.append("updated_at = datetime('now')")
+        values.append(slot_id)
+        db.execute(
+            f"UPDATE model_slots SET {', '.join(updates)} WHERE id = ?", values
+        )
+        return _model_slot_by_id(db, product_id, slot_id)
+
+
+@router.delete("/{product_id}/model-slots/{slot_id}")
+def delete_model_slot(
+    product_id: int, slot_id: int, user: dict = Depends(require_merchant)
+):
+    with get_db() as db:
+        _get_owned_product(db, product_id, user["id"])
+        _get_owned_model_slot(db, product_id, slot_id)
+        files = [
+            row["glb_filename"]
+            for row in db.execute(
+                "SELECT glb_filename FROM model_slot_options "
+                "WHERE slot_id = ? AND glb_filename != ''",
+                (slot_id,),
+            ).fetchall()
+        ]
+        db.execute("DELETE FROM model_slots WHERE id = ?", (slot_id,))
+    for name in files:
+        try:
+            (config.MODELS_DIR / name).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return {"ok": True}
+
+
+@router.post("/{product_id}/model-slots/{slot_id}/part-options", status_code=201)
+async def upload_model_part_option(
+    product_id: int,
+    slot_id: int,
+    label: str = Form(""),
+    price_delta: float = Form(0),
+    is_default: bool = Form(False),
+    file: UploadFile = File(...),
+    user: dict = Depends(require_merchant),
+):
+    if not math.isfinite(price_delta) or price_delta < 0:
+        raise HTTPException(status_code=400, detail="Supplément invalide")
+    with get_db() as db:
+        _get_owned_product(db, product_id, user["id"])
+        slot = _get_owned_model_slot(db, product_id, slot_id)
+        if slot["slot_type"] != "part":
+            raise HTTPException(
+                status_code=400,
+                detail="Cet emplacement 3D n'accepte pas de variante GLB",
+            )
+    if not file.filename or not file.filename.lower().endswith(".glb"):
+        raise HTTPException(status_code=400, detail="Un fichier .glb est requis")
+    data = await file.read(config.MAX_GLB_SIZE + 1)
+    if len(data) > config.MAX_GLB_SIZE:
+        raise HTTPException(status_code=413, detail="Fichier trop volumineux (50 Mo maximum)")
+    if not data:
+        raise HTTPException(status_code=400, detail="Fichier vide")
+    try:
+        list_materials(data)
+    except GLBError as exc:
+        raise HTTPException(status_code=400, detail=f"Variante GLB invalide : {exc}")
+
+    original_name = (file.filename or "variante.glb")[:120]
+    fallback_label = (Path(original_name).stem.strip() or "Variante")[:80]
+    option_label = _require_model_label(label, fallback_label)
+    filename = f"{uuid.uuid4().hex}.glb"
+    config.MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    path = config.MODELS_DIR / filename
+    path.write_bytes(data)
+    try:
+        with get_db() as db:
+            _get_owned_product(db, product_id, user["id"])
+            slot = _get_owned_model_slot(db, product_id, slot_id)
+            if slot["slot_type"] != "part":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cet emplacement 3D n'accepte pas de variante GLB",
+                )
+            count = db.execute(
+                "SELECT COUNT(*) FROM model_slot_options WHERE slot_id = ? AND is_active = 1",
+                (slot_id,),
+            ).fetchone()[0]
+            if count >= config.MAX_MODEL_OPTIONS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Nombre maximum de variantes atteint "
+                        f"({config.MAX_MODEL_OPTIONS})"
+                    ),
+                )
+            has_default = db.execute(
+                "SELECT 1 FROM model_slot_options "
+                "WHERE slot_id = ? AND is_active = 1 AND is_default = 1",
+                (slot_id,),
+            ).fetchone()
+            make_default = bool(is_default) or not has_default
+            if make_default:
+                db.execute(
+                    "UPDATE model_slot_options SET is_default = 0 WHERE slot_id = ?",
+                    (slot_id,),
+                )
+            position = db.execute(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM model_slot_options "
+                "WHERE slot_id = ?",
+                (slot_id,),
+            ).fetchone()[0]
+            cur = db.execute(
+                "INSERT INTO model_slot_options "
+                "(slot_id, label, value, glb_filename, original_name, size, "
+                "price_delta, is_default, is_active, position) "
+                "VALUES (?, ?, '', ?, ?, ?, ?, ?, 1, ?)",
+                (
+                    slot_id,
+                    option_label,
+                    filename,
+                    original_name,
+                    len(data),
+                    round(price_delta, 2),
+                    1 if make_default else 0,
+                    position,
+                ),
+            )
+            row = db.execute(
+                "SELECT * FROM model_slot_options WHERE id = ?", (cur.lastrowid,)
+            ).fetchone()
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    return serialize_option(row)
+
+
+@router.post("/{product_id}/model-slots/{slot_id}/text-options", status_code=201)
+def add_model_text_option(
+    product_id: int,
+    slot_id: int,
+    payload: TextOptionIn,
+    user: dict = Depends(require_merchant),
+):
+    color = payload.value.strip()
+    if not HEX_RE.match(color):
+        raise HTTPException(
+            status_code=400,
+            detail="Couleur invalide (format #RRGGBB attendu)",
+        )
+    with get_db() as db:
+        _get_owned_product(db, product_id, user["id"])
+        slot = _get_owned_model_slot(db, product_id, slot_id)
+        if slot["slot_type"] != "text":
+            raise HTTPException(
+                status_code=400,
+                detail="Cet emplacement 3D n'accepte pas de couleur de texte",
+            )
+        label = _require_model_label(payload.label)
+        count = db.execute(
+            "SELECT COUNT(*) FROM model_slot_options WHERE slot_id = ? AND is_active = 1",
+            (slot_id,),
+        ).fetchone()[0]
+        if count >= config.MAX_MODEL_OPTIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Nombre maximum de couleurs atteint "
+                    f"({config.MAX_MODEL_OPTIONS})"
+                ),
+            )
+        has_default = db.execute(
+            "SELECT 1 FROM model_slot_options "
+            "WHERE slot_id = ? AND is_active = 1 AND is_default = 1",
+            (slot_id,),
+        ).fetchone()
+        make_default = bool(payload.is_default) or not has_default
+        if make_default:
+            db.execute(
+                "UPDATE model_slot_options SET is_default = 0 WHERE slot_id = ?",
+                (slot_id,),
+            )
+        position = db.execute(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM model_slot_options "
+            "WHERE slot_id = ?",
+            (slot_id,),
+        ).fetchone()[0]
+        cur = db.execute(
+            "INSERT INTO model_slot_options "
+            "(slot_id, label, value, glb_filename, original_name, size, "
+            "price_delta, is_default, is_active, position) "
+            "VALUES (?, ?, ?, '', '', 0, ?, ?, 1, ?)",
+            (
+                slot_id,
+                label,
+                color,
+                round(payload.price_delta, 2),
+                1 if make_default else 0,
+                position,
+            ),
+        )
+        row = db.execute(
+            "SELECT * FROM model_slot_options WHERE id = ?", (cur.lastrowid,)
+        ).fetchone()
+    return serialize_option(row)
+
+
+@router.patch("/{product_id}/model-slots/{slot_id}/options/{option_id}")
+def update_model_slot_option(
+    product_id: int,
+    slot_id: int,
+    option_id: int,
+    payload: ModelOptionUpdate,
+    user: dict = Depends(require_merchant),
+):
+    with get_db() as db:
+        _get_owned_product(db, product_id, user["id"])
+        slot = _get_owned_model_slot(db, product_id, slot_id)
+        row = db.execute(
+            "SELECT * FROM model_slot_options "
+            "WHERE id = ? AND slot_id = ? AND is_active = 1",
+            (option_id, slot_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Variante 3D introuvable")
+        fields = payload.model_dump(exclude_unset=True)
+        updates: list[str] = []
+        values: list = []
+        if fields.get("label") is not None:
+            updates.append("label = ?")
+            values.append(_require_model_label(fields["label"]))
+        if fields.get("value") is not None:
+            if slot["slot_type"] != "text":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Seules les options de texte ont une couleur",
+                )
+            color = fields["value"].strip()
+            if not HEX_RE.match(color):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Couleur invalide (format #RRGGBB attendu)",
+                )
+            updates.append("value = ?")
+            values.append(color)
+        if fields.get("price_delta") is not None:
+            updates.append("price_delta = ?")
+            values.append(round(fields["price_delta"], 2))
+        if fields.get("is_default") is not None:
+            if fields["is_default"]:
+                db.execute(
+                    "UPDATE model_slot_options SET is_default = 0 WHERE slot_id = ?",
+                    (slot_id,),
+                )
+            updates.append("is_default = ?")
+            values.append(1 if fields["is_default"] else 0)
+        if updates:
+            values.append(option_id)
+            db.execute(
+                f"UPDATE model_slot_options SET {', '.join(updates)} WHERE id = ?",
+                values,
+            )
+        updated = db.execute(
+            "SELECT * FROM model_slot_options WHERE id = ?", (option_id,)
+        ).fetchone()
+    return serialize_option(updated)
+
+
+@router.delete("/{product_id}/model-slots/{slot_id}/options/{option_id}")
+def delete_model_slot_option(
+    product_id: int,
+    slot_id: int,
+    option_id: int,
+    user: dict = Depends(require_merchant),
+):
+    with get_db() as db:
+        _get_owned_product(db, product_id, user["id"])
+        _get_owned_model_slot(db, product_id, slot_id)
+        row = db.execute(
+            "SELECT * FROM model_slot_options "
+            "WHERE id = ? AND slot_id = ? AND is_active = 1",
+            (option_id, slot_id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Variante 3D introuvable")
+        was_default = bool(row["is_default"])
+        db.execute(
+            "UPDATE model_slot_options SET is_active = 0, is_default = 0 WHERE id = ?",
+            (option_id,),
+        )
+        if was_default:
+            _promote_default_model_option(db, slot_id)
+    return {"ok": True}
 
 
 @router.put("/{product_id}/customization")
@@ -697,7 +1301,8 @@ def update_customization(
             raise HTTPException(status_code=400, detail="Importez d'abord un modèle .glb")
         try:
             materials = {
-                m["name"] for m in list_materials((config.MODELS_DIR / product["glb_filename"]).read_bytes())
+                m["name"]
+                for m in list_materials_from_file(config.MODELS_DIR / product["glb_filename"])
             }
         except (OSError, GLBError):
             raise HTTPException(status_code=400, detail="Impossible de lire le modèle 3D importé")

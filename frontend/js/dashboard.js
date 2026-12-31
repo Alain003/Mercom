@@ -1,3 +1,18 @@
+import {
+  PALETTE_STORAGE_KEY,
+  buildPalette,
+  canPastePalette,
+  duplicateOption,
+  normalizeHexColor,
+  parsePalette,
+} from "./customization-palette.js";
+import {
+  buildUploadQueue,
+  labelFromFilename,
+  runUploadQueue,
+  summarizeUploadResult,
+} from "./upload-queue.js";
+
 (function () {
   const user = Layout.requireAuth(["merchant"]);
   if (!user) return;
@@ -14,6 +29,65 @@
     metallique: "Métallique",
     brose: "Brossé",
   };
+  const SLOT_TYPE_LABELS = {
+    color: "Couleur",
+    finish: "Finition",
+    image: "Image client",
+  };
+  const MODEL_SLOT_TYPE_LABELS = { part: "Pièce 3D", text: "Texte 3D" };
+  const MODEL_TRANSFORM_DEFAULT = {
+    position: [0, 0, 0],
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+  };
+  const MODEL_TRANSFORM_LIMITS = {
+    position: [-100, 100],
+    rotation: [-360, 360],
+    scale: [0.001, 100],
+  };
+
+  function readStoredPalette() {
+    try {
+      return parsePalette(window.localStorage.getItem(PALETTE_STORAGE_KEY) || "");
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function storePalette(palette) {
+    state.palette = palette;
+    try {
+      if (palette) window.localStorage.setItem(PALETTE_STORAGE_KEY, JSON.stringify(palette));
+      else window.localStorage.removeItem(PALETTE_STORAGE_KEY);
+    } catch (err) {
+      /* stockage local indisponible */
+    }
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (err) {
+      /* repli ci-dessous */
+    }
+    try {
+      const helper = document.createElement("textarea");
+      helper.value = text;
+      helper.setAttribute("readonly", "");
+      helper.style.position = "fixed";
+      helper.style.opacity = "0";
+      document.body.appendChild(helper);
+      helper.select();
+      const ok = document.execCommand("copy");
+      helper.remove();
+      return ok;
+    } catch (err) {
+      return false;
+    }
+  }
   const STATUS_LABELS = {
     pending: "En attente",
     accepted: "Acceptée",
@@ -47,11 +121,15 @@
     selectedId: null,
     product: null,
     materials: [],
+    nodes: [],
     presets: [],
     activeTab: "products",
     expandedOrderIds: new Set(),
     collapsedOrderIds: new Set(),
+    expandedMaterials: new Set(),
+    palette: readStoredPalette(),
   };
+  let selectionController = null;
 
   function checkAuthError(err) {
     if (err && err.status === 401) {
@@ -62,6 +140,190 @@
       return true;
     }
     return false;
+  }
+
+  function uploadFailureMessage(result) {
+    if (!result.failed.length) return "";
+    return result.failed
+      .slice(0, 3)
+      .map((item) => item.file.name + " : " + (item.error.message || "échec"))
+      .join(" ; ");
+  }
+
+  async function uploadMediaFiles(fileList) {
+    const product = state.product;
+    if (!product) return;
+    const media = Array.isArray(product.media) ? product.media : [];
+    const queue = buildUploadQueue(fileList, {
+      kind: "media",
+      remaining: Math.max(0, 12 - media.length),
+    });
+    const statusEl = document.getElementById("media-upload-status");
+    if (!queue.accepted.length) {
+      toast(
+        queue.rejected[0] ? queue.rejected[0].reason : "Choisissez une image ou une vidéo à ajouter",
+        "error"
+      );
+      return;
+    }
+    const btn = document.getElementById("upload-media-btn");
+    if (btn) btn.disabled = true;
+    const result = await runUploadQueue(
+      queue.accepted,
+      (file) => {
+        const formData = new FormData();
+        formData.append("file", file);
+        return API.api("/products/" + product.id + "/media", { method: "POST", formData });
+      },
+      {
+        onProgress: ({ current, total, file }) => {
+          if (statusEl) statusEl.textContent = "Import " + current + "/" + total + " : " + file.name;
+        },
+      }
+    );
+    if (result.aborted) {
+      checkAuthError(result.failed[0] && result.failed[0].error);
+      return;
+    }
+    if (result.succeeded.length) {
+      await loadProducts(product.id);
+      const ignored = queue.rejected.length
+        ? " — " + queue.rejected.length + " fichier(s) ignoré(s) : " + queue.rejected[0].reason
+        : "";
+      const failed = result.failed.length
+        ? " — " + result.failed.length + " échec(s) : " + uploadFailureMessage(result)
+        : "";
+      toast(summarizeUploadResult(result) + ignored + failed, result.failed.length ? "error" : "success");
+      return;
+    }
+    if (btn) btn.disabled = false;
+    if (statusEl) statusEl.textContent = "";
+    toast(uploadFailureMessage(result), "error");
+  }
+
+  async function uploadPresetFiles(card, fileList) {
+    if (!state.product || !card) return;
+    const fileInput = card.querySelector(".preset-file");
+    const labelInput = card.querySelector(".preset-label-input");
+    const btn = card.querySelector(".preset-upload-btn");
+    const files = Array.from(fileList || []);
+    const single = files.length === 1;
+    const explicitLabel = single && labelInput ? labelInput.value.trim() : "";
+    const queue = buildUploadQueue(files, { kind: "preset" });
+    if (!queue.accepted.length) {
+      toast(
+        queue.rejected[0] ? queue.rejected[0].reason : "Choisissez une image à proposer",
+        "error"
+      );
+      return;
+    }
+    const previousLabel = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Ajout 1/" + queue.accepted.length;
+    }
+    const result = await runUploadQueue(
+      queue.accepted,
+      (file) => {
+        const formData = new FormData();
+        formData.append("material_name", card.dataset.material);
+        formData.append(
+          "label",
+          single ? explicitLabel || labelFromFilename(file.name) : labelFromFilename(file.name)
+        );
+        formData.append("file", file);
+        return API.api("/products/" + state.product.id + "/presets", {
+          method: "POST",
+          formData,
+        });
+      },
+      {
+        onProgress: ({ current, total }) => {
+          if (btn) btn.textContent = "Ajout " + current + "/" + total;
+        },
+      }
+    );
+    if (result.aborted) {
+      checkAuthError(result.failed[0] && result.failed[0].error);
+      return;
+    }
+    result.succeeded.forEach((item) => state.presets.push(item.result));
+    if (fileInput) fileInput.value = "";
+    if (labelInput) {
+      labelInput.value = "";
+      labelInput.disabled = false;
+      labelInput.placeholder = "Libellé (optionnel)";
+    }
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = previousLabel;
+    }
+    if (result.succeeded.length) refreshPresetGallery(card);
+    const ignored = queue.rejected.length
+      ? " — " + queue.rejected.length + " fichier(s) ignoré(s) : " + queue.rejected[0].reason
+      : "";
+    if (result.failed.length) {
+      toast(
+        summarizeUploadResult(result) +
+          (result.succeeded.length ? ignored : "") +
+          (result.succeeded.length ? " — " : " — ") +
+          uploadFailureMessage(result),
+        "error"
+      );
+    } else if (result.succeeded.length) {
+      toast(summarizeUploadResult(result) + ignored, queue.rejected.length ? "error" : "success");
+    }
+  }
+
+  /* ---------- Miniature 3D ---------- */
+
+  let thumbnailModulePromise = null;
+
+  function loadThumbnailModule() {
+    if (!thumbnailModulePromise) thumbnailModulePromise = import("./thumbnail.js");
+    return thumbnailModulePromise;
+  }
+
+  function dataUrlToBlob(dataUrl) {
+    const match = /^data:([^;,]+)?(;base64)?,(.*)$/.exec(dataUrl || "");
+    if (!match) throw new Error("Miniature 3D invalide");
+    const mime = match[1] || "image/webp";
+    let bytes;
+    if (match[2]) {
+      const binary = window.atob(match[3]);
+      bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    } else {
+      bytes = new TextEncoder().encode(decodeURIComponent(match[3]));
+    }
+    return new Blob([bytes], { type: mime });
+  }
+
+  async function generateAndUploadThumbnail(product) {
+    const mod = await loadThumbnailModule();
+    const dataUrl = await mod.renderTopThumbnail(
+      product.model_url,
+      Array.isArray(product.slots) ? product.slots : [],
+      Array.isArray(product.model_slots) ? product.model_slots : []
+    );
+    const formData = new FormData();
+    formData.append("file", dataUrlToBlob(dataUrl), "miniature.webp");
+    const res = await API.api("/products/" + product.id + "/thumbnail", {
+      method: "POST",
+      formData,
+    });
+    return res && res.thumbnail_url ? res.thumbnail_url : null;
+  }
+
+  async function ensureProductThumbnail(product) {
+    if (!product || product.product_type === "simple") return;
+    if (!product.has_model || !product.model_url || product.thumbnail_url) return;
+    try {
+      await generateAndUploadThumbnail(product);
+    } catch (err) {
+      if (checkAuthError(err)) return;
+      console.warn("Miniature 3D non générée pour le produit " + product.id, err);
+    }
   }
 
   /* ---------- Product list ---------- */
@@ -131,37 +393,50 @@
   async function selectProduct(id) {
     const previous = state.selectedId;
     state.selectedId = id;
+    if (selectionController) selectionController.abort();
+    const controller = new AbortController();
+    selectionController = controller;
+    const signal = controller.signal;
+    let product;
+    state.expandedMaterials = new Set();
     renderProductList();
     workspaceEl.innerHTML =
       '<div class="panel"><div class="page-loading"><div class="spinner"></div><span>Chargement du produit…</span></div></div>';
     try {
-      const product = await API.api("/products/" + id);
-      if (state.selectedId !== id) return;
+      product = await API.api("/products/" + id, { signal });
+      if (state.selectedId !== id || signal.aborted) return;
       state.product = product;
       let materials = [];
-      if (product.has_model) {
-        try {
-          const res = await API.api("/products/" + id + "/materials");
-          materials = res.materials || [];
-        } catch (err) {
-          materials = [];
-        }
-      }
-      if (state.selectedId !== id) return;
-      state.materials = materials;
+      let nodes = [];
       let presets = [];
       if (product.has_model) {
-        try {
-          const res = await API.api("/products/" + id + "/presets");
-          presets = Array.isArray(res) ? res : [];
-        } catch (err) {
-          presets = [];
+        const [materialsRes, presetsRes] = await Promise.all([
+          API.api("/products/" + id + "/materials", { signal }).catch((err) => {
+            if (err && err.name === "AbortError") throw err;
+            return null;
+          }),
+          API.api("/products/" + id + "/presets", { signal }).catch((err) => {
+            if (err && err.name === "AbortError") throw err;
+            return null;
+          }),
+        ]);
+        if (state.selectedId !== id || signal.aborted) return;
+        materials = materialsRes && Array.isArray(materialsRes.materials) ? materialsRes.materials : [];
+        nodes = materialsRes && Array.isArray(materialsRes.nodes) ? materialsRes.nodes : [];
+        if (materialsRes && Array.isArray(materialsRes.model_slots)) {
+          product.model_slots = materialsRes.model_slots;
         }
+        presets = Array.isArray(presetsRes) ? presetsRes : [];
       }
-      if (state.selectedId !== id) return;
+      if (state.selectedId !== id || signal.aborted) return;
+      state.materials = materials;
+      state.nodes = nodes;
       state.presets = presets;
+      const initialSlot = (product.slots || [])[0];
+      if (initialSlot) state.expandedMaterials.add(initialSlot.material_name);
       renderWorkspace();
     } catch (err) {
+      if (err && err.name === "AbortError") return;
       if (checkAuthError(err)) return;
       if (state.selectedId !== id) return;
       state.selectedId = previous;
@@ -251,11 +526,11 @@
         : '<div class="empty-state"><strong>Aucun média</strong>' +
           "Ajoutez au moins une image ou une vidéo avant de publier le produit.</div>") +
       '<div class="upload-row media-upload-row">' +
-      '<input type="file" id="media-file" accept="image/png,image/jpeg,image/webp,video/mp4,video/webm">' +
+      '<input type="file" id="media-file" multiple accept="image/png,image/jpeg,image/webp,video/mp4,video/webm" aria-label="Fichiers médias à ajouter">' +
       '<button class="btn btn-secondary btn-sm" id="upload-media-btn" type="button"' +
       (media.length >= maxMedia ? " disabled" : "") +
-      ">Ajouter un média</button>" +
-      '<span class="muted small" id="media-upload-status"></span>' +
+      ">Ajouter des médias</button>" +
+      '<span class="muted small" id="media-upload-status">Sélection multiple ou glisser-déposer (12 médias max).</span>' +
       "</div></section>"
     );
   }
@@ -298,7 +573,20 @@
       '<span class="muted small" id="upload-status"></span>' +
       "</div>" +
       (p.has_model
-        ? '<div class="material-list">' +
+        ? '<div class="model-thumb-block">' +
+          '<div class="model-thumb-preview">' +
+          (p.thumbnail_url
+            ? '<img id="model-thumb-img" src="' + esc(p.thumbnail_url) + '" alt="Miniature du catalogue">'
+            : '<span class="muted small">Aucune miniature</span>') +
+          "</div>" +
+          '<div class="model-thumb-meta">' +
+          "<strong>Miniature du catalogue</strong>" +
+          '<p class="muted small">Image affichée dans le catalogue public, générée depuis le modèle 3D. Vous pouvez la recapturer à tout moment.</p>' +
+          '<div class="upload-row">' +
+          '<button class="btn btn-secondary btn-sm" id="regenerate-thumbnail-btn" type="button">Recapturer la miniature</button>' +
+          '<span class="muted small" id="thumbnail-status" aria-live="polite"></span>' +
+          "</div></div></div>" +
+          '<div class="material-list">' +
           (materials.length
             ? rows
             : '<div class="muted small">Aucun matériau nommé détecté dans ce fichier.</div>') +
@@ -310,14 +598,21 @@
 
   function colorRowHtml(opt, uid, isDefault) {
     opt = opt || { label: "Nouvelle couleur", value: "#4f8cff", price_delta: 0 };
-    const colorValue = /^#[0-9a-fA-F]{6}$/.test(opt.value) ? opt.value : "#4f8cff";
+    const colorValue = normalizeHexColor(opt.value) || "#4f8cff";
     return (
       '<div class="option-row type-color">' +
-      '<input class="input opt-label" type="text" value="' + esc(opt.label) + '" placeholder="Nom de la couleur" maxlength="80">' +
-      '<input type="color" class="opt-value" value="' + colorValue + '" title="Couleur">' +
-      '<input class="input opt-delta" type="number" min="0" step="0.01" value="' + Number(opt.price_delta || 0).toFixed(2) + '" title="Supplément de prix (MGA)">' +
-      '<label class="option-default" title="Option par défaut"><input type="radio" name="default-' + uid + '" class="opt-default"' + (isDefault ? " checked" : "") + ">Défaut</label>" +
+      '<div class="option-main">' +
+      '<input class="input opt-label" type="text" value="' + esc(opt.label || "") + '" placeholder="Nom de la couleur" maxlength="80">' +
       '<button type="button" class="icon-btn remove-option-btn" title="Supprimer cette option" aria-label="Supprimer cette option">×</button>' +
+      "</div>" +
+      '<div class="option-fields">' +
+      '<input type="color" class="opt-value" value="' + colorValue + '" title="Couleur" aria-label="Couleur">' +
+      '<input class="input opt-hex" type="text" value="' + colorValue + '" maxlength="7" spellcheck="false" autocomplete="off" placeholder="#RRGGBB" title="Référence couleur" aria-label="Référence couleur">' +
+      '<button type="button" class="icon-btn mini-action copy-hex-btn" title="Copier la référence" aria-label="Copier la référence couleur">Copier</button>' +
+      '<input class="input opt-delta" type="number" min="0" step="0.01" value="' + Number(opt.price_delta || 0).toFixed(2) + '" title="Supplément de prix (MGA)" aria-label="Supplément de prix">' +
+      '<label class="option-default" title="Option par défaut"><input type="radio" name="default-' + uid + '" class="opt-default"' + (isDefault ? " checked" : "") + ">Défaut</label>" +
+      '<button type="button" class="icon-btn mini-action duplicate-option-btn" title="Dupliquer cette option" aria-label="Dupliquer cette option">Dupliquer</button>' +
+      "</div>" +
       "</div>"
     );
   }
@@ -331,13 +626,93 @@
     ).join("");
     return (
       '<div class="option-row type-finish">' +
-      '<input class="input opt-label" type="text" value="' + esc(opt.label) + '" placeholder="Nom de la finition" maxlength="80">' +
-      '<select class="input opt-value" title="Finition">' + options + "</select>" +
-      '<input class="input opt-delta" type="number" min="0" step="0.01" value="' + Number(opt.price_delta || 0).toFixed(2) + '" title="Supplément de prix (MGA)">' +
-      '<label class="option-default" title="Option par défaut"><input type="radio" name="default-' + uid + '" class="opt-default"' + (isDefault ? " checked" : "") + ">Défaut</label>" +
+      '<div class="option-main">' +
+      '<input class="input opt-label" type="text" value="' + esc(opt.label || "") + '" placeholder="Nom de la finition" maxlength="80">' +
       '<button type="button" class="icon-btn remove-option-btn" title="Supprimer cette option" aria-label="Supprimer cette option">×</button>' +
+      "</div>" +
+      '<div class="option-fields">' +
+      '<select class="input opt-value" title="Finition" aria-label="Finition">' + options + "</select>" +
+      '<input class="input opt-delta" type="number" min="0" step="0.01" value="' + Number(opt.price_delta || 0).toFixed(2) + '" title="Supplément de prix (MGA)" aria-label="Supplément de prix">' +
+      '<label class="option-default" title="Option par défaut"><input type="radio" name="default-' + uid + '" class="opt-default"' + (isDefault ? " checked" : "") + ">Défaut</label>" +
+      '<button type="button" class="icon-btn mini-action duplicate-option-btn" title="Dupliquer cette option" aria-label="Dupliquer cette option">Dupliquer</button>' +
+      "</div>" +
       "</div>"
     );
+  }
+
+  function paletteActionsHtml(kind) {
+    const pasteEnabled = canPastePalette(state.palette, kind);
+    return (
+      '<div class="palette-actions">' +
+      '<button type="button" class="btn btn-ghost btn-sm copy-palette-btn" data-palette-kind="' +
+      kind +
+      '">Copier la palette</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm paste-palette-btn" data-palette-kind="' +
+      kind +
+      '"' +
+      (pasteEnabled ? "" : " disabled") +
+      ' title="' +
+      (pasteEnabled ? "Coller la palette copiée" : "Copiez d'abord une palette") +
+      '">Coller la palette</button>' +
+      "</div>"
+    );
+  }
+
+  function surfaceNavHtml(materials, slots) {
+    if (!materials.length) return "";
+    return (
+      '<div class="surface-nav" aria-label="Accès rapide aux surfaces">' +
+      materials
+        .map((m) => {
+          const slot = slots.find((s) => s.material_name === m.name);
+          const enabled = Boolean(slot);
+          const label = slot ? slot.label : m.name;
+          const typeLabel = slot ? SLOT_TYPE_LABELS[slot.slot_type] || slot.slot_type : "Non configurée";
+          const count = slot && Array.isArray(slot.options) ? slot.options.length : 0;
+          const title =
+            label +
+            " · " +
+            typeLabel +
+            (enabled ? " · " + count + " option" + (count > 1 ? "s" : "") : "");
+          return (
+            '<button type="button" class="surface-chip' +
+            (enabled ? " is-enabled" : "") +
+            '" data-surface-jump="' +
+            esc(m.name) +
+            '" title="' +
+            esc(title) +
+            '">' +
+            '<span class="dot ' +
+            (enabled ? "ok" : "warn") +
+            '"></span>' +
+            esc(label) +
+            "</button>"
+          );
+        })
+        .join("") +
+      "</div>"
+    );
+  }
+
+  function editorSummaryText(card) {
+    const enabledInput = card.querySelector(".slot-enabled");
+    if (enabledInput && !enabledInput.checked) return "Non proposée au client";
+    const labelInput = card.querySelector(".slot-label");
+    const typeSelect = card.querySelector(".slot-type");
+    const label = labelInput && labelInput.value.trim() ? labelInput.value.trim() : "Surface";
+    const type = typeSelect ? typeSelect.value : "color";
+    const rows = card.querySelectorAll(".type-" + type + " .options-rows .option-row").length;
+    return (
+      label +
+      " · " +
+      (SLOT_TYPE_LABELS[type] || type) +
+      (rows ? " · " + rows + " option" + (rows > 1 ? "s" : "") : "")
+    );
+  }
+
+  function refreshEditorSummary(card) {
+    const el = card && card.querySelector(".editor-summary-text");
+    if (el) el.textContent = editorSummaryText(card);
   }
 
   function presetsForMaterial(materialName) {
@@ -379,10 +754,12 @@
       '<p class="muted small" style="margin:6px 0 8px">Le client verra ces images en galerie sur cette surface et pourra aussi importer la sienne (PNG, JPEG ou WebP — 5 Mo max).</p>' +
       '<div class="preset-editor-grid">' + presetTilesHtml(materialName) + "</div>" +
       '<div class="preset-editor-upload">' +
-      '<input type="file" class="preset-file" accept="image/png,image/jpeg,image/webp" aria-label="Fichier image prédéfinie">' +
+      '<input type="file" class="preset-file" multiple accept="image/png,image/jpeg,image/webp" aria-label="Fichiers images prédéfinies">' +
       '<input class="input preset-label-input" type="text" maxlength="80" placeholder="Libellé (optionnel)" aria-label="Libellé de l\'image prédéfinie">' +
-      '<button type="button" class="btn btn-secondary btn-sm preset-upload-btn">Ajouter l\'image</button>' +
-      "</div></div>"
+      '<button type="button" class="btn btn-secondary btn-sm preset-upload-btn">Ajouter les images</button>' +
+      "</div>" +
+      '<span class="muted small preset-upload-hint">Sélection multiple ou glisser-déposer : le libellé du champ ne s\'applique qu\'à un seul fichier, sinon le nom du fichier est utilisé.</span>' +
+      "</div>"
     );
   }
 
@@ -392,14 +769,14 @@
 
     if (!p.has_model) {
       return (
-        '<section class="panel"><div class="panel-head"><h2 class="panel-title">Surfaces personnalisables</h2></div>' +
+        '<section class="panel" id="customization-panel"><div class="panel-head"><h2 class="panel-title">Surfaces personnalisables</h2></div>' +
         '<div class="empty-state"><strong>Importez d\'abord un modèle 3D</strong>' +
         "Les surfaces personnalisables sont définies à partir des matériaux détectés dans votre fichier .glb.</div></section>"
       );
     }
     if (!state.materials.length) {
       return (
-        '<section class="panel"><div class="panel-head"><h2 class="panel-title">Surfaces personnalisables</h2></div>' +
+        '<section class="panel" id="customization-panel"><div class="panel-head"><h2 class="panel-title">Surfaces personnalisables</h2></div>' +
         '<div class="empty-state"><strong>Aucun matériau nommé détecté</strong>' +
         "Nommez les matériaux de votre modèle dans Blender puis réimportez le fichier .glb.</div></section>"
       );
@@ -412,11 +789,28 @@
       .map((m, index) => {
         const slot = slots.find((s) => s.material_name === m.name);
         const enabled = Boolean(slot);
+        const expanded = enabled && state.expandedMaterials.has(m.name);
         const uid = "m" + index;
         const slotType = slot ? slot.slot_type : "color";
         const label = slot ? slot.label : m.name;
         const options = slot ? slot.options || [] : [];
         const hasDefault = options.some((o) => o.is_default);
+        const defaultOption = options.find((o) => o.is_default) || options[0];
+        const defaultColor =
+          slot && slotType === "color" && defaultOption
+            ? normalizeHexColor(defaultOption.value)
+            : null;
+        const swatch = defaultColor
+          ? '<span class="swatch-dot" style="background:' + esc(defaultColor) + '"></span>'
+          : "";
+        const summary = enabled
+          ? esc(label) +
+            " · " +
+            esc(SLOT_TYPE_LABELS[slotType] || slotType) +
+            (options.length
+              ? " · " + options.length + " option" + (options.length > 1 ? "s" : "")
+              : "")
+          : "Non proposée au client";
 
         let colorRows = "";
         let finishRows = "";
@@ -446,14 +840,24 @@
           .join("");
 
         return (
-          '<div class="editor-card" data-material="' + esc(m.name) + '" data-uid="' + uid + '">' +
+          '<div class="editor-card' + (expanded ? " is-expanded" : " is-collapsed") +
+          '" data-material="' + esc(m.name) + '" data-uid="' + uid + '">' +
           '<div class="editor-card-head">' +
+          '<button type="button" class="editor-toggle" data-action="toggle-surface" aria-expanded="' +
+          (expanded ? "true" : "false") +
+          '" aria-label="' + (expanded ? "Replier" : "Déplier") + " la surface " + esc(m.name) + '"' +
+          (enabled ? "" : " disabled") +
+          '><span class="editor-toggle-icon">▸</span></button>' +
           '<div class="editor-mat"><span class="label-tag">Matériau</span><code>' + esc(m.name) + "</code>" +
-          (m.meshes && m.meshes.length ? '<span class="muted small">' + esc(m.meshes.join(", ")) + "</span>" : "") +
+          swatch +
+          '<span class="editor-summary-text">' + summary + "</span>" +
+          (m.meshes && m.meshes.length
+            ? '<span class="muted small editor-mesh">' + esc(m.meshes.join(", ")) + "</span>"
+            : "") +
           "</div>" +
           '<label class="switch"><input type="checkbox" class="slot-enabled"' + (enabled ? " checked" : "") + ">Rendre personnalisable</label>" +
           "</div>" +
-          '<div class="editor-body' + (enabled ? "" : " hidden") + '">' +
+          '<div class="editor-body' + (expanded ? "" : " hidden") + '">' +
           '<div class="editor-grid">' +
           '<div class="field" style="margin:0"><label class="field-label">Libellé affiché au client</label>' +
           '<input class="input slot-label" value="' + esc(label) + '" maxlength="80"></div>' +
@@ -465,12 +869,16 @@
           "</select></div></div>" +
           '<div class="type-section type-color' + (slotType === "color" ? "" : " hidden") + '">' +
           '<div class="options-rows">' + colorRows + "</div>" +
+          '<div class="options-toolbar">' +
           '<button type="button" class="btn btn-ghost btn-sm add-option-btn">+ Ajouter une couleur</button>' +
-          "</div>" +
+          paletteActionsHtml("color") +
+          "</div></div>" +
           '<div class="type-section type-finish' + (slotType === "finish" ? "" : " hidden") + '">' +
           '<div class="options-rows">' + finishRows + "</div>" +
+          '<div class="options-toolbar">' +
           '<button type="button" class="btn btn-ghost btn-sm add-option-btn">+ Ajouter une finition</button>' +
-          "</div>" +
+          paletteActionsHtml("finish") +
+          "</div></div>" +
           '<div class="type-section type-image' + (slotType === "image" ? "" : " hidden") + '">' +
           '<div class="info-box" style="margin-bottom:10px">Le client pourra importer sa propre image, appliquée en texture sur cette surface. ' +
           "En projection automatique, l'image est plaquée à plat selon l'orientation de la surface ; " +
@@ -494,8 +902,10 @@
           (imageOptions.length ? " checked" : "") + ">Proposer aussi des couleurs (le client choisira une couleur OU une image)</label>" +
           '<div class="image-color-body' + (imageOptions.length ? "" : " hidden") + '">' +
           '<div class="options-rows">' + imageColorRows + "</div>" +
+          '<div class="options-toolbar">' +
           '<button type="button" class="btn btn-ghost btn-sm add-option-btn">+ Ajouter une couleur</button>' +
-          "</div>" +
+          paletteActionsHtml("color") +
+          "</div></div>" +
           "</div>" +
           "</div></div>"
         );
@@ -503,8 +913,12 @@
       .join("");
 
     return (
-      '<section class="panel">' +
-      '<div class="panel-head"><h2 class="panel-title">Surfaces personnalisables</h2></div>' +
+      '<section class="panel" id="customization-panel">' +
+      '<div class="panel-head"><h2 class="panel-title">Surfaces personnalisables</h2>' +
+      '<div class="surface-panel-tools">' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-action="expand-all">Tout déplier</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-action="collapse-all">Tout replier</button>' +
+      "</div></div>" +
       '<p class="muted small" style="margin-bottom:14px">Cochez les matériaux à rendre personnalisables, puis définissez les options proposées au client ' +
       "(couleurs, finitions ou image importée) et leurs suppléments de prix.</p>" +
       (orphans.length
@@ -512,10 +926,707 @@
           " surface(s) configurée(s) sur d'anciens matériaux seront supprimées à l'enregistrement : " +
           orphans.map((s) => "<code>" + esc(s.material_name) + "</code>").join(" ") + "</div>"
         : "") +
+      surfaceNavHtml(state.materials, slots) +
       '<form id="customization-form">' + cards +
+      '<div class="customization-save-bar">' +
+      '<span class="muted small">Les modifications sont enregistrées pour toutes les surfaces de ce produit.</span>' +
       '<button class="btn btn-primary" type="submit" id="save-custom-btn">Enregistrer la personnalisation</button>' +
-      "</form></section>"
+      "</div></form></section>"
     );
+  }
+
+  function renderCustomizationPanel() {
+    const panel = document.getElementById("customization-panel");
+    if (!panel) return;
+    panel.outerHTML = customizationPanelHtml();
+  }
+
+  function modelTransformValue(transform, key, axis) {
+    const values =
+      transform && Array.isArray(transform[key]) ? transform[key] : MODEL_TRANSFORM_DEFAULT[key];
+    const value = Number(values[axis]);
+    return Number.isFinite(value) ? value : MODEL_TRANSFORM_DEFAULT[key][axis];
+  }
+
+  function modelTransformInputsHtml(prefix, transform) {
+    const groups = [
+      ["position", "Position", "unités du modèle"],
+      ["rotation", "Rotation", "degrés"],
+      ["scale", "Échelle", "facteur"],
+    ];
+    return (
+      '<div class="model-transform-grid">' +
+      groups
+        .map(([key, label, hint]) => {
+          const limits = MODEL_TRANSFORM_LIMITS[key];
+          return (
+            '<div class="model-transform-row">' +
+            '<span class="model-transform-label">' + label + ' <small>(' + hint + ')</small></span>' +
+            '<div class="model-transform-inputs">' +
+            ["X", "Y", "Z"]
+              .map((axisLabel, axis) => {
+                const id = prefix + "-" + key + "-" + axis;
+                return (
+                  '<label class="model-axis-field" for="' + id + '"><span>' + axisLabel + "</span>" +
+                  '<input class="input model-transform-input" id="' + id +
+                  '" type="number" step="any" min="' + limits[0] + '" max="' + limits[1] +
+                  '" data-transform="' + key + '" data-axis="' + axis + '" value="' +
+                  modelTransformValue(transform, key, axis) + '"></label>'
+                );
+              })
+              .join("") +
+            "</div></div>"
+          );
+        })
+        .join("") +
+      "</div>"
+    );
+  }
+
+  function selectedNodeNames() {
+    const seen = new Set();
+    const names = [];
+    for (const node of state.nodes || []) {
+      if (!node || typeof node.name !== "string" || !node.name || seen.has(node.name)) continue;
+      seen.add(node.name);
+      names.push(node.name);
+    }
+    return names;
+  }
+
+  function modelNodeOptionsHtml(selected, includeNone) {
+    const names = selectedNodeNames();
+    if (selected && !names.includes(selected)) names.push(selected);
+    const none = includeNone
+      ? '<option value=""' + (selected ? "" : " selected") + ">Aucun</option>"
+      : "";
+    return (
+      none +
+      names
+        .map(
+          (name) =>
+            '<option value="' + esc(name) + '"' + (name === selected ? " selected" : "") +
+            ">" + esc(name) + "</option>"
+        )
+        .join("")
+    );
+  }
+
+  function modelNodeListHtml() {
+    const names = selectedNodeNames();
+    if (!names.length) {
+      return '<p class="muted small">Aucun nœud nommé détecté : nommez les objets dans Blender puis réimportez le modèle.</p>';
+    }
+    const chips = (state.nodes || [])
+      .filter((node) => node && node.name)
+      .map((node) => {
+        const details = [];
+        if (node.is_root) details.push("racine");
+        if (node.mesh_index != null) details.push("maillage");
+        if (node.child_count) details.push(node.child_count + " enfant(s)");
+        return (
+          '<span class="model-node-chip" title="' + esc(details.join(" · ")) + '">' +
+          esc(node.name) +
+          (details.length ? '<small>' + esc(details.join(" · ")) + "</small>" : "") +
+          "</span>"
+        );
+      })
+      .join("");
+    return '<div class="model-node-list">' + chips + "</div>";
+  }
+
+  function modelOptionRowHtml(slot, option) {
+    const isText = slot.slot_type === "text";
+    const color = normalizeHexColor(option.value) || "#ffffff";
+    return (
+      '<div class="model-option-row" data-model-option-id="' + option.id + '">' +
+      (isText
+        ? '<input type="color" class="model-opt-color" value="' + color +
+          '" title="Couleur du texte" aria-label="Couleur du texte">'
+        : "") +
+      '<input class="input model-opt-label" type="text" maxlength="80" value="' +
+      esc(option.label || "") + '" placeholder="Libellé" aria-label="Libellé de l\'option">' +
+      '<input class="input model-opt-price" type="number" min="0" step="0.01" value="' +
+      Number(option.price_delta || 0).toFixed(2) + '" aria-label="Supplément de prix">' +
+      '<label class="option-default"><input type="checkbox" class="model-opt-default"' +
+      (option.is_default ? " checked" : "") + ">Défaut</label>" +
+      (!isText && option.url
+        ? '<a class="model-option-link" href="' + esc(option.url) +
+          '" target="_blank" rel="noopener">GLB</a>'
+        : "") +
+      '<button type="button" class="btn btn-secondary btn-sm model-opt-save-btn">Enregistrer</button>' +
+      '<button type="button" class="btn btn-danger btn-sm model-opt-delete-btn">Supprimer</button>' +
+      "</div>"
+    );
+  }
+
+  function modelSlotOptionsHtml(slot) {
+    const options = slot.options || [];
+    const rows = options.length
+      ? options.map((option) => modelOptionRowHtml(slot, option)).join("")
+      : '<div class="muted small model-empty-options">Aucune option active pour cet élément.</div>';
+    const add =
+      slot.slot_type === "part"
+        ? '<div class="model-option-add">' +
+          '<input type="file" class="model-part-file" accept=".glb,model/gltf-binary" aria-label="Fichier GLB de la variante">' +
+          '<input class="input model-part-label" type="text" maxlength="80" placeholder="Libellé de la variante" aria-label="Libellé de la variante">' +
+          '<input class="input model-part-price" type="number" min="0" step="0.01" value="0.00" placeholder="Supplément" aria-label="Supplément de prix">' +
+          '<label class="option-default"><input type="checkbox" class="model-opt-default">Défaut</label>' +
+          '<button type="button" class="btn btn-secondary btn-sm model-part-upload-btn">Ajouter la variante GLB</button>' +
+          "</div>"
+        : '<div class="model-option-add">' +
+          '<input type="color" class="model-text-color" value="#4f8cff" title="Couleur du texte" aria-label="Couleur du texte">' +
+          '<input class="input model-text-label" type="text" maxlength="80" placeholder="Nom de la couleur" aria-label="Nom de la couleur">' +
+          '<input class="input model-text-price" type="number" min="0" step="0.01" value="0.00" placeholder="Supplément" aria-label="Supplément de prix">' +
+          '<label class="option-default"><input type="checkbox" class="model-opt-default">Défaut</label>' +
+          '<button type="button" class="btn btn-secondary btn-sm model-text-add-btn">Ajouter la couleur</button>' +
+          "</div>";
+    return (
+      '<div class="model-slot-options">' +
+      '<div class="model-subtitle">Options proposées au client</div>' +
+      '<div class="model-option-list">' + rows + "</div>" +
+      add +
+      "</div>"
+    );
+  }
+
+  function modelSlotCardHtml(slot) {
+    const isText = slot.slot_type === "text";
+    const options = slot.options || [];
+    return (
+      '<details class="model-slot-card" data-model-slot-id="' + slot.id +
+      '" data-model-slot-type="' + slot.slot_type + '">' +
+      '<summary class="model-slot-summary">' +
+      '<span><b>' + esc(slot.label) + "</b>" +
+      '<span class="badge">' + (MODEL_SLOT_TYPE_LABELS[slot.slot_type] || slot.slot_type) + "</span>" +
+      '<span class="muted small">Ancre : <code>' + esc(slot.anchor_name) + "</code>" +
+      (slot.replace_node_name
+        ? " · Remplace : <code>" + esc(slot.replace_node_name) + "</code>"
+        : "") +
+      " · " + options.length + " option" + (options.length > 1 ? "s" : "") +
+      "</span></span>" +
+      '<span class="muted small">Déplier</span>' +
+      "</summary>" +
+      '<div class="model-slot-body">' +
+      '<div class="model-slot-settings">' +
+      '<div class="editor-grid">' +
+      '<div class="field" style="margin:0"><label class="field-label" for="msl-' + slot.id +
+      '">Libellé affiché au client</label>' +
+      '<input class="input model-slot-label" id="msl-' + slot.id + '" maxlength="80" value="' +
+      esc(slot.label) + '"></div>' +
+      '<div class="field" style="margin:0"><label class="field-label" for="msa-' + slot.id +
+      '">Nœud d\'ancrage</label>' +
+      '<select class="input model-slot-anchor" id="msa-' + slot.id + '">' +
+      modelNodeOptionsHtml(slot.anchor_name, false) + "</select></div>" +
+      '<div class="field" style="margin:0"><label class="field-label" for="msr-' + slot.id +
+      '">Nœud à remplacer (optionnel)</label>' +
+      '<select class="input model-slot-replace" id="msr-' + slot.id + '">' +
+      modelNodeOptionsHtml(slot.replace_node_name || "", true) + "</select></div>" +
+      (isText
+        ? '<div class="field" style="margin:0"><label class="field-label" for="msml-' + slot.id +
+          '">Longueur max. du texte</label>' +
+          '<input class="input model-max-length" id="msml-' + slot.id +
+          '" type="number" min="1" max="60" step="1" value="' +
+          Number(slot.max_length || 12) + '"></div>' +
+          '<div class="field" style="margin:0"><label class="field-label" for="mss-' + slot.id +
+          '">Taille du texte</label>' +
+          '<input class="input model-text-size" id="mss-' + slot.id +
+          '" type="number" min="0.05" max="2" step="0.01" value="' +
+          Number(slot.text_size || 0.25) + '"></div>' +
+          '<div class="field" style="margin:0"><label class="field-label" for="msd-' + slot.id +
+          '">Épaisseur du texte</label>' +
+          '<input class="input model-text-depth" id="msd-' + slot.id +
+          '" type="number" min="0.005" max="0.5" step="0.005" value="' +
+          Number(slot.text_depth || 0.04) + '"></div>'
+        : "") +
+      "</div>" +
+      '<div class="model-transform-title">Transformation relative à l\'ancre</div>' +
+      modelTransformInputsHtml("ms-" + slot.id, slot.transform) +
+      '<div class="model-slot-actions">' +
+      '<button type="button" class="btn btn-primary btn-sm model-slot-save-btn" data-slot-id="' +
+      slot.id + '">Enregistrer les réglages</button>' +
+      '<button type="button" class="btn btn-danger btn-sm model-slot-delete-btn" data-slot-id="' +
+      slot.id + '">Supprimer l\'élément</button>' +
+      "</div>" +
+      "</div>" +
+      modelSlotOptionsHtml(slot) +
+      "</div></details>"
+    );
+  }
+
+  function modelCreateFormHtml() {
+    return (
+      '<details class="model-create">' +
+      "<summary>Ajouter un élément 3D</summary>" +
+      '<div class="model-create-body">' +
+      '<div class="editor-grid">' +
+      '<div class="field" style="margin:0"><label class="field-label" for="model-new-type">Type d\'élément</label>' +
+      '<select class="input model-new-type" id="model-new-type">' +
+      '<option value="part">Pièce 3D (variantes GLB)</option>' +
+      '<option value="text">Texte 3D saisi par le client</option></select></div>' +
+      '<div class="field" style="margin:0"><label class="field-label" for="model-new-label">Libellé affiché au client</label>' +
+      '<input class="input model-new-label" id="model-new-label" maxlength="80" placeholder="Ex : Logo, Couvercle, Texte gravé"></div>' +
+      '<div class="field" style="margin:0"><label class="field-label" for="model-new-anchor">Nœud d\'ancrage</label>' +
+      '<select class="input model-new-anchor" id="model-new-anchor">' +
+      modelNodeOptionsHtml("", false) + "</select></div>" +
+      '<div class="field" style="margin:0"><label class="field-label" for="model-new-replace">Nœud à remplacer (optionnel)</label>' +
+      '<select class="input model-new-replace" id="model-new-replace">' +
+      modelNodeOptionsHtml("", true) + "</select></div>" +
+      '<div class="field new-text-fields hidden" style="margin:0"><label class="field-label" for="model-new-max-length">Longueur max. du texte</label>' +
+      '<input class="input model-new-max-length" id="model-new-max-length" type="number" min="1" max="60" step="1" value="12"></div>' +
+      '<div class="field new-text-fields hidden" style="margin:0"><label class="field-label" for="model-new-text-size">Taille du texte</label>' +
+      '<input class="input model-new-text-size" id="model-new-text-size" type="number" min="0.05" max="2" step="0.01" value="0.25"></div>' +
+      '<div class="field new-text-fields hidden" style="margin:0"><label class="field-label" for="model-new-text-depth">Épaisseur du texte</label>' +
+      '<input class="input model-new-text-depth" id="model-new-text-depth" type="number" min="0.005" max="0.5" step="0.005" value="0.04"></div>' +
+      "</div>" +
+      '<div class="model-transform-title">Transformation relative à l\'ancre</div>' +
+      modelTransformInputsHtml("new-model", MODEL_TRANSFORM_DEFAULT) +
+      '<div class="new-part-fields">' +
+      '<div class="model-subtitle">Première variante GLB (optionnelle)</div>' +
+      '<div class="model-option-add">' +
+      '<input type="file" class="model-new-file" accept=".glb,model/gltf-binary" aria-label="Première variante GLB">' +
+      '<input class="input model-new-option-label" type="text" maxlength="80" placeholder="Libellé de la première variante" aria-label="Libellé de la première variante">' +
+      '<input class="input model-new-option-price" type="number" min="0" step="0.01" value="0.00" aria-label="Supplément de la première variante">' +
+      "</div>" +
+      "</div>" +
+      '<div class="new-text-fields hidden">' +
+      '<div class="model-subtitle">Première couleur de texte</div>' +
+      '<div class="model-option-add">' +
+      '<input type="color" class="model-new-text-color" value="#ffffff" title="Couleur" aria-label="Couleur">' +
+      '<input class="input model-new-text-label" type="text" maxlength="80" value="Blanc" placeholder="Nom de la couleur" aria-label="Nom de la couleur">' +
+      '<input class="input model-new-text-price" type="number" min="0" step="0.01" value="0.00" aria-label="Supplément de la couleur">' +
+      '<label class="option-default"><input type="checkbox" class="model-new-text-default" checked>Défaut</label>' +
+      "</div>" +
+      "</div>" +
+      '<div class="model-slot-actions">' +
+      '<button type="button" class="btn btn-primary btn-sm" id="create-model-slot-btn">Créer l\'élément 3D</button>' +
+      "</div>" +
+      '<p class="muted small">L\'ancre et le nœud à remplacer doivent être nommés dans le modèle GLB. Les rotations sont exprimées en degrés et s\'appliquent dans l\'ordre X, Y, Z.</p>' +
+      "</div></details>"
+    );
+  }
+
+  function modelElementsPanelHtml() {
+    const p = state.product;
+    if (!p || !p.has_model) return "";
+    const slots = Array.isArray(p.model_slots) ? p.model_slots : [];
+    return (
+      '<section class="panel" id="model-elements-panel">' +
+      '<div class="panel-head"><h2 class="panel-title">Éléments 3D (pièces et texte)</h2>' +
+      '<span class="badge">' + slots.length + " / 12</span></div>" +
+      '<div class="info-box" style="margin-bottom:14px">' +
+      "Ajoutez des pièces interchangeables ou des zones de texte 3D à partir des nœuds nommés du modèle. " +
+      "Chaque élément est positionné par une ancre ; une pièce peut remplacer un nœud existant. " +
+      "Le client choisit ensuite la variante ou saisit son texte dans le configurateur.</div>" +
+      '<div class="model-node-block"><div class="model-subtitle">Nœuds nommés disponibles</div>' +
+      modelNodeListHtml() + "</div>" +
+      modelCreateFormHtml() +
+      (slots.length
+        ? '<div class="model-slot-list">' + slots.map(modelSlotCardHtml).join("") + "</div>"
+        : '<div class="empty-state"><strong>Aucun élément 3D</strong>Ajoutez une pièce ou un texte 3D pour enrichir la personnalisation.</div>') +
+      "</section>"
+    );
+  }
+
+  async function refreshCurrentProductWorkspace() {
+    if (!state.product) return;
+    const id = state.product.id;
+    const scrollY = window.scrollY;
+    await loadProducts(id);
+    window.scrollTo(0, scrollY);
+  }
+
+  function readModelTransform(scope) {
+    const transform = {
+      position: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+    };
+    scope.querySelectorAll(".model-transform-input").forEach((input) => {
+      const key = input.dataset.transform;
+      const axis = Number(input.dataset.axis);
+      if (!Object.prototype.hasOwnProperty.call(transform, key) || !Number.isInteger(axis)) return;
+      const value = Number(input.value);
+      transform[key][axis] = Number.isFinite(value) ? value : NaN;
+    });
+    for (const key of Object.keys(transform)) {
+      const limits = MODEL_TRANSFORM_LIMITS[key];
+      for (const value of transform[key]) {
+        if (!Number.isFinite(value) || value < limits[0] || value > limits[1]) {
+          return { error: "Transformation 3D invalide (" + key + ")" };
+        }
+      }
+    }
+    return { value: transform };
+  }
+
+  function readModelPrice(input, label) {
+    const value = parseFloat(input ? input.value : "0");
+    if (!Number.isFinite(value) || value < 0) {
+      return { error: "Supplément de prix invalide pour " + label };
+    }
+    return { value: Math.round(value * 100) / 100 };
+  }
+
+  function syncModelCreateFields(panel) {
+    const typeSelect = panel && panel.querySelector(".model-new-type");
+    if (!typeSelect) return;
+    const isText = typeSelect.value === "text";
+    panel.querySelectorAll(".new-text-fields").forEach((field) => {
+      field.classList.toggle("hidden", !isText);
+    });
+    panel.querySelectorAll(".new-part-fields").forEach((field) => {
+      field.classList.toggle("hidden", isText);
+    });
+  }
+
+  async function handleModelClick(btn) {
+    const product = state.product;
+    if (!product) return;
+    const card = btn.closest(".model-slot-card");
+    const slotId = Number(btn.dataset.slotId || (card && card.dataset.modelSlotId));
+
+    if (btn.classList.contains("model-slot-delete-btn")) {
+      if (!slotId) return;
+      if (!window.confirm("Supprimer cet élément 3D et ses options ?")) return;
+      btn.disabled = true;
+      try {
+        await API.api("/products/" + product.id + "/model-slots/" + slotId, { method: "DELETE" });
+        toast("Élément 3D supprimé", "success");
+        await refreshCurrentProductWorkspace();
+      } catch (err) {
+        if (checkAuthError(err)) return;
+        toast(err.message, "error");
+        btn.disabled = false;
+      }
+      return;
+    }
+
+    if (btn.classList.contains("model-slot-save-btn")) {
+      if (!card || !slotId) return;
+      const label = card.querySelector(".model-slot-label").value.trim();
+      const anchor = card.querySelector(".model-slot-anchor").value;
+      const replace = card.querySelector(".model-slot-replace").value;
+      if (!label) {
+        toast("Le libellé est requis", "error");
+        return;
+      }
+      if (!anchor) {
+        toast("Choisissez une ancre", "error");
+        return;
+      }
+      const transform = readModelTransform(card);
+      if (transform.error) {
+        toast(transform.error, "error");
+        return;
+      }
+      const body = {
+        label,
+        anchor_name: anchor,
+        replace_node_name: replace,
+        transform: transform.value,
+      };
+      if (card.dataset.modelSlotType === "text") {
+        const maxLength = parseInt(card.querySelector(".model-max-length").value, 10);
+        const textSize = parseFloat(card.querySelector(".model-text-size").value);
+        const textDepth = parseFloat(card.querySelector(".model-text-depth").value);
+        if (!Number.isInteger(maxLength) || maxLength < 1 || maxLength > 60) {
+          toast("Longueur maximale invalide (1 à 60)", "error");
+          return;
+        }
+        if (!Number.isFinite(textSize) || textSize < 0.05 || textSize > 2) {
+          toast("Taille de texte invalide (0.05 à 2)", "error");
+          return;
+        }
+        if (!Number.isFinite(textDepth) || textDepth < 0.005 || textDepth > 0.5) {
+          toast("Épaisseur de texte invalide (0.005 à 0.5)", "error");
+          return;
+        }
+        body.max_length = maxLength;
+        body.text_size = textSize;
+        body.text_depth = textDepth;
+      }
+      btn.disabled = true;
+      try {
+        await API.api("/products/" + product.id + "/model-slots/" + slotId, {
+          method: "PATCH",
+          body,
+        });
+        toast("Réglages de l'élément 3D enregistrés", "success");
+        await refreshCurrentProductWorkspace();
+      } catch (err) {
+        if (checkAuthError(err)) return;
+        toast(err.message, "error");
+        btn.disabled = false;
+      }
+      return;
+    }
+
+    if (btn.classList.contains("model-opt-save-btn")) {
+      const row = btn.closest(".model-option-row");
+      if (!card || !row) return;
+      const optionId = Number(row.dataset.modelOptionId);
+      const isText = card.dataset.modelSlotType === "text";
+      const label = row.querySelector(".model-opt-label").value.trim();
+      const price = readModelPrice(row.querySelector(".model-opt-price"), "cette option");
+      if (!label) {
+        toast("Le libellé de l'option est requis", "error");
+        return;
+      }
+      if (price.error) {
+        toast(price.error, "error");
+        return;
+      }
+      const body = {
+        label,
+        price_delta: price.value,
+        is_default: row.querySelector(".model-opt-default").checked,
+      };
+      if (isText) {
+        const color = normalizeHexColor(row.querySelector(".model-opt-color").value);
+        if (!color) {
+          toast("Couleur invalide", "error");
+          return;
+        }
+        body.value = color;
+      }
+      btn.disabled = true;
+      try {
+        await API.api(
+          "/products/" + product.id + "/model-slots/" + slotId + "/options/" + optionId,
+          { method: "PATCH", body }
+        );
+        toast("Option 3D mise à jour", "success");
+        await refreshCurrentProductWorkspace();
+      } catch (err) {
+        if (checkAuthError(err)) return;
+        toast(err.message, "error");
+        btn.disabled = false;
+      }
+      return;
+    }
+
+    if (btn.classList.contains("model-opt-delete-btn")) {
+      const row = btn.closest(".model-option-row");
+      if (!card || !row) return;
+      const optionId = Number(row.dataset.modelOptionId);
+      if (!window.confirm("Retirer cette option 3D ?")) return;
+      btn.disabled = true;
+      try {
+        await API.api(
+          "/products/" + product.id + "/model-slots/" + slotId + "/options/" + optionId,
+          { method: "DELETE" }
+        );
+        toast("Option 3D retirée", "success");
+        await refreshCurrentProductWorkspace();
+      } catch (err) {
+        if (checkAuthError(err)) return;
+        toast(err.message, "error");
+        btn.disabled = false;
+      }
+      return;
+    }
+
+    if (btn.classList.contains("model-part-upload-btn")) {
+      if (!card) return;
+      const fileInput = card.querySelector(".model-part-file");
+      const file = fileInput && fileInput.files && fileInput.files[0];
+      if (!file) {
+        toast("Choisissez un fichier .glb pour la variante", "error");
+        return;
+      }
+      if (!file.name.toLowerCase().endsWith(".glb")) {
+        toast("La variante doit être un fichier .glb", "error");
+        return;
+      }
+      const price = readModelPrice(card.querySelector(".model-part-price"), "cette variante");
+      if (price.error) {
+        toast(price.error, "error");
+        return;
+      }
+      const formData = new FormData();
+      formData.append("label", card.querySelector(".model-part-label").value.trim());
+      formData.append("price_delta", String(price.value));
+      const defaultInput = card.querySelector(".model-part-upload-btn")
+        .closest(".model-option-add")
+        .querySelector(".option-default input");
+      if (defaultInput && defaultInput.checked) formData.append("is_default", "true");
+      formData.append("file", file);
+      btn.disabled = true;
+      try {
+        await API.api("/products/" + product.id + "/model-slots/" + slotId + "/part-options", {
+          method: "POST",
+          formData,
+        });
+        toast("Variante GLB ajoutée", "success");
+        await refreshCurrentProductWorkspace();
+      } catch (err) {
+        if (checkAuthError(err)) return;
+        toast(err.message, "error");
+        btn.disabled = false;
+      }
+      return;
+    }
+
+    if (btn.classList.contains("model-text-add-btn")) {
+      if (!card) return;
+      const add = btn.closest(".model-option-add");
+      const color = normalizeHexColor(add.querySelector(".model-text-color").value);
+      const label = add.querySelector(".model-text-label").value.trim();
+      const price = readModelPrice(add.querySelector(".model-text-price"), "cette couleur");
+      if (!color) {
+        toast("Couleur invalide", "error");
+        return;
+      }
+      if (!label) {
+        toast("Le nom de la couleur est requis", "error");
+        return;
+      }
+      if (price.error) {
+        toast(price.error, "error");
+        return;
+      }
+      btn.disabled = true;
+      try {
+        await API.api("/products/" + product.id + "/model-slots/" + slotId + "/text-options", {
+          method: "POST",
+          body: {
+            label,
+            value: color,
+            price_delta: price.value,
+            is_default: add.querySelector(".model-opt-default").checked,
+          },
+        });
+        toast("Couleur de texte ajoutée", "success");
+        await refreshCurrentProductWorkspace();
+      } catch (err) {
+        if (checkAuthError(err)) return;
+        toast(err.message, "error");
+        btn.disabled = false;
+      }
+      return;
+    }
+
+    if (btn.id === "create-model-slot-btn") {
+      const panel = document.getElementById("model-elements-panel");
+      const createForm = panel && panel.querySelector(".model-create");
+      if (!panel || !createForm) return;
+      const type = panel.querySelector(".model-new-type").value === "text" ? "text" : "part";
+      const label = panel.querySelector(".model-new-label").value.trim();
+      const anchor = panel.querySelector(".model-new-anchor").value;
+      const replace = panel.querySelector(".model-new-replace").value;
+      if (!label) {
+        toast("Le libellé de l'élément 3D est requis", "error");
+        return;
+      }
+      if (!anchor) {
+        toast("Choisissez un nœud d'ancrage", "error");
+        return;
+      }
+      const transform = readModelTransform(createForm);
+      if (transform.error) {
+        toast(transform.error, "error");
+        return;
+      }
+      const body = {
+        slot_type: type,
+        label,
+        anchor_name: anchor,
+        replace_node_name: replace,
+        transform: transform.value,
+      };
+      if (type === "text") {
+        const maxLength = parseInt(panel.querySelector(".model-new-max-length").value, 10);
+        const textSize = parseFloat(panel.querySelector(".model-new-text-size").value);
+        const textDepth = parseFloat(panel.querySelector(".model-new-text-depth").value);
+        if (!Number.isInteger(maxLength) || maxLength < 1 || maxLength > 60) {
+          toast("Longueur maximale invalide (1 à 60)", "error");
+          return;
+        }
+        if (!Number.isFinite(textSize) || textSize < 0.05 || textSize > 2) {
+          toast("Taille de texte invalide (0.05 à 2)", "error");
+          return;
+        }
+        if (!Number.isFinite(textDepth) || textDepth < 0.005 || textDepth > 0.5) {
+          toast("Épaisseur de texte invalide (0.005 à 0.5)", "error");
+          return;
+        }
+        body.max_length = maxLength;
+        body.text_size = textSize;
+        body.text_depth = textDepth;
+      }
+      const fileInput = panel.querySelector(".model-new-file");
+      const file = fileInput && fileInput.files && fileInput.files[0];
+      if (type === "part" && file && !file.name.toLowerCase().endsWith(".glb")) {
+        toast("La variante doit être un fichier .glb", "error");
+        return;
+      }
+      const price = readModelPrice(panel.querySelector(".model-new-option-price"), "la première variante");
+      if (type === "part" && price.error) {
+        toast(price.error, "error");
+        return;
+      }
+      const textPrice = readModelPrice(panel.querySelector(".model-new-text-price"), "la première couleur");
+      if (type === "text" && textPrice.error) {
+        toast(textPrice.error, "error");
+        return;
+      }
+      btn.disabled = true;
+      let created = null;
+      try {
+        created = await API.api("/products/" + product.id + "/model-slots", {
+          method: "POST",
+          body,
+        });
+        if (type === "part" && file) {
+          const formData = new FormData();
+          formData.append(
+            "label",
+            panel.querySelector(".model-new-option-label").value.trim()
+          );
+          formData.append("price_delta", String(price.value));
+          formData.append("file", file);
+          await API.api(
+            "/products/" + product.id + "/model-slots/" + created.id + "/part-options",
+            { method: "POST", formData }
+          );
+        } else if (type === "text") {
+          const color = normalizeHexColor(panel.querySelector(".model-new-text-color").value);
+          const optionLabel = panel.querySelector(".model-new-text-label").value.trim();
+          if (!color) throw new Error("Couleur de texte invalide");
+          if (!optionLabel) throw new Error("Le nom de la première couleur est requis");
+          await API.api(
+            "/products/" + product.id + "/model-slots/" + created.id + "/text-options",
+            {
+              method: "POST",
+              body: {
+                label: optionLabel,
+                value: color,
+                price_delta: textPrice.value,
+                is_default: panel.querySelector(".model-new-text-default").checked,
+              },
+            }
+          );
+        }
+        toast(
+          type === "part" && !file
+            ? "Élément 3D créé — ajoutez maintenant une variante GLB"
+            : "Élément 3D créé",
+          "success"
+        );
+        await refreshCurrentProductWorkspace();
+      } catch (err) {
+        if (checkAuthError(err)) return;
+        toast(
+          created
+            ? "Élément 3D créé, mais l'option initiale n'a pas pu être ajoutée : " + err.message
+            : err.message,
+          "error"
+        );
+        btn.disabled = false;
+        if (created) await refreshCurrentProductWorkspace();
+      }
+    }
   }
 
   function renderWorkspace() {
@@ -523,13 +1634,218 @@
       workspaceEl.innerHTML = infoPanelHtml() + mediaPanelHtml();
       return;
     }
-    workspaceEl.innerHTML = infoPanelHtml() + modelPanelHtml() + customizationPanelHtml();
+    workspaceEl.innerHTML =
+      infoPanelHtml() + modelPanelHtml() + customizationPanelHtml() + modelElementsPanelHtml();
   }
 
   /* ---------- Workspace events ---------- */
 
+  function syncProductInList(updated) {
+    const index = state.products.findIndex((p) => p.id === updated.id);
+    if (index < 0) return;
+    const previous = state.products[index];
+    const merged = Object.assign({}, previous, updated, {
+      slots_count: Array.isArray(updated.slots) ? updated.slots.length : previous.slots_count,
+      media_count: Array.isArray(updated.media) ? updated.media.length : previous.media_count,
+      has_media: Array.isArray(updated.media) ? updated.media.length > 0 : previous.has_media,
+      pending_orders: previous.pending_orders,
+    });
+    delete merged.slots;
+    delete merged.media;
+    state.products[index] = merged;
+  }
+
+  function setEditorExpanded(card, expanded) {
+    const material = card.dataset.material;
+    const body = card.querySelector(".editor-body");
+    const toggle = card.querySelector(".editor-toggle");
+    if (!body) return;
+    body.classList.toggle("hidden", !expanded);
+    card.classList.toggle("is-expanded", expanded);
+    card.classList.toggle("is-collapsed", !expanded);
+    if (expanded) state.expandedMaterials.add(material);
+    else state.expandedMaterials.delete(material);
+    if (toggle) {
+      toggle.setAttribute("aria-expanded", String(expanded));
+      toggle.setAttribute("aria-label", (expanded ? "Replier" : "Déplier") + " la surface " + material);
+    }
+  }
+
+  function updatePasteButtonsState() {
+    workspaceEl.querySelectorAll(".paste-palette-btn").forEach((btn) => {
+      const enabled = canPastePalette(state.palette, btn.dataset.paletteKind);
+      btn.disabled = !enabled;
+      btn.title = enabled ? "Coller la palette copiée" : "Copiez d'abord une palette";
+    });
+  }
+
+  function colorHexFromRow(row) {
+    const hexInput = row.querySelector(".opt-hex");
+    if (hexInput) return normalizeHexColor(hexInput.value);
+    const colorInput = row.querySelector('input[type="color"].opt-value');
+    return colorInput ? normalizeHexColor(colorInput.value) : null;
+  }
+
   workspaceEl.addEventListener("click", async (event) => {
     const target = event.target;
+
+    const modelButton = target.closest(
+      ".model-slot-delete-btn, .model-slot-save-btn, .model-opt-save-btn, .model-opt-delete-btn, .model-part-upload-btn, .model-text-add-btn, #create-model-slot-btn"
+    );
+    if (modelButton) {
+      if (modelButton.disabled) return;
+      await handleModelClick(modelButton);
+      return;
+    }
+
+    if (target.closest(".editor-toggle")) {
+      const btn = target.closest(".editor-toggle");
+      if (btn.disabled) return;
+      const card = btn.closest(".editor-card");
+      const body = card.querySelector(".editor-body");
+      if (!body) return;
+      setEditorExpanded(card, body.classList.contains("hidden"));
+      return;
+    }
+
+    if (target.closest("[data-surface-jump]")) {
+      const btn = target.closest("[data-surface-jump]");
+      const material = btn.dataset.surfaceJump;
+      const card = Array.from(workspaceEl.querySelectorAll(".editor-card")).find(
+        (el) => el.dataset.material === material
+      );
+      if (!card) return;
+      const enabled = Boolean(card.querySelector(".slot-enabled").checked);
+      if (enabled) {
+        setEditorExpanded(card, true);
+        const toggle = card.querySelector(".editor-toggle");
+        if (toggle) toggle.disabled = false;
+      }
+      card.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+
+    if (target.closest('[data-action="expand-all"]')) {
+      workspaceEl.querySelectorAll(".editor-card").forEach((card) => {
+        if (card.querySelector(".slot-enabled").checked) setEditorExpanded(card, true);
+      });
+      return;
+    }
+
+    if (target.closest('[data-action="collapse-all"]')) {
+      workspaceEl.querySelectorAll(".editor-card").forEach((card) => {
+        setEditorExpanded(card, false);
+      });
+      return;
+    }
+
+    if (target.closest(".copy-hex-btn")) {
+      const btn = target.closest(".copy-hex-btn");
+      const row = btn.closest(".option-row");
+      const hexInput = row.querySelector(".opt-hex");
+      const value = colorHexFromRow(row);
+      if (!value) {
+        toast("Couleur invalide : format #RRGGBB attendu", "error");
+        return;
+      }
+      if (hexInput) hexInput.value = value;
+      const copied = await copyText(value);
+      toast(copied ? "Couleur " + value + " copiée" : "Copie impossible", copied ? "success" : "error");
+      return;
+    }
+
+    if (target.closest(".duplicate-option-btn")) {
+      const btn = target.closest(".duplicate-option-btn");
+      const row = btn.closest(".option-row");
+      const rows = row.parentElement;
+      const card = row.closest(".editor-card");
+      const isFinish = row.classList.contains("type-finish");
+      const labelInput = row.querySelector(".opt-label");
+      const deltaInput = row.querySelector(".opt-delta");
+      const option = {
+        label: labelInput ? labelInput.value : "",
+        price_delta: parseFloat(deltaInput ? deltaInput.value : "0"),
+        value: isFinish
+          ? row.querySelector("select.opt-value").value
+          : colorHexFromRow(row),
+      };
+      const duplicated = duplicateOption(option, isFinish ? "finish" : "color");
+      if (!duplicated) {
+        toast("Option invalide : vérifiez son libellé et sa valeur", "error");
+        return;
+      }
+      rows.insertAdjacentHTML(
+        "beforeend",
+        isFinish
+          ? finishRowHtml(duplicated, card.dataset.uid, false)
+          : colorRowHtml(duplicated, card.dataset.uid, false)
+      );
+      refreshEditorSummary(card);
+      return;
+    }
+
+    if (target.closest(".copy-palette-btn")) {
+      const btn = target.closest(".copy-palette-btn");
+      const card = btn.closest(".editor-card");
+      const section = btn.closest(".type-section");
+      const kind = btn.dataset.paletteKind;
+      const container = btn.closest(".image-color-body") || section;
+      const rows = Array.from(container.querySelectorAll(".option-row"));
+      const errors = [];
+      const options = collectOptionRows(rows, "cette palette", errors);
+      if (errors.length) {
+        toast(errors[0], "error");
+        return;
+      }
+      const palette = buildPalette(kind, options);
+      if (!palette) {
+        toast("Ajoutez au moins une option valide avant de copier la palette", "error");
+        return;
+      }
+      storePalette(palette);
+      updatePasteButtonsState();
+      refreshEditorSummary(card);
+      toast(
+        "Palette copiée (" + palette.options.length + " option" + (palette.options.length > 1 ? "s" : "") + ")",
+        "success"
+      );
+      return;
+    }
+
+    if (target.closest(".paste-palette-btn")) {
+      const btn = target.closest(".paste-palette-btn");
+      const kind = btn.dataset.paletteKind;
+      const palette = state.palette;
+      if (!canPastePalette(palette, kind)) {
+        toast("Copiez d'abord une palette compatible (" + (SLOT_TYPE_LABELS[kind] || kind) + ")", "error");
+        return;
+      }
+      const card = btn.closest(".editor-card");
+      const section = btn.closest(".type-section");
+      const container = btn.closest(".image-color-body") || section;
+      const rowsEl = container.querySelector(".options-rows");
+      if (!rowsEl) return;
+      if (rowsEl.children.length && !window.confirm("Remplacer les options actuelles par la palette copiée ?")) {
+        return;
+      }
+      const uid = card.dataset.uid;
+      rowsEl.innerHTML = palette.options
+        .map((opt) =>
+          kind === "finish"
+            ? finishRowHtml(opt, uid, Boolean(opt.is_default))
+            : colorRowHtml(opt, uid, Boolean(opt.is_default))
+        )
+        .join("");
+      if (section && section.classList.contains("type-image")) {
+        const toggle = card.querySelector(".image-color-toggle");
+        if (toggle) toggle.checked = true;
+        const body = card.querySelector(".image-color-body");
+        if (body) body.classList.remove("hidden");
+      }
+      refreshEditorSummary(card);
+      toast("Palette collée", "success");
+      return;
+    }
 
     if (target.closest("#publish-btn")) {
       const btn = target.closest("#publish-btn");
@@ -538,9 +1854,19 @@
       const publish = !p.is_published;
       btn.disabled = true;
       try {
-        await API.api("/products/" + p.id, { method: "PATCH", body: { is_published: publish } });
+        if (publish) await ensureProductThumbnail(p);
+        const updated = await API.api("/products/" + p.id, {
+          method: "PATCH",
+          body: { is_published: publish },
+        });
+        if (state.product && state.product.id === p.id && updated) {
+          state.product = updated;
+          syncProductInList(updated);
+          renderProductList();
+          const infoPanel = workspaceEl.querySelector("section.panel");
+          if (infoPanel) infoPanel.outerHTML = infoPanelHtml();
+        }
         toast(publish ? "Produit publié dans le catalogue" : "Produit dépublié", "success");
-        await loadProducts(p.id);
       } catch (err) {
         if (checkAuthError(err)) return;
         toast(err.message, "error");
@@ -590,9 +1916,27 @@
           method: "POST",
           formData,
         });
+        let thumbOk = true;
+        try {
+          await generateAndUploadThumbnail({
+            id: state.product.id,
+            product_type: "customizable",
+            has_model: true,
+            model_url: res.model_url,
+            slots: Array.isArray(state.product.slots) ? state.product.slots : [],
+            model_slots: Array.isArray(state.product.model_slots) ? state.product.model_slots : [],
+          });
+        } catch (err) {
+          if (checkAuthError(err)) return;
+          thumbOk = false;
+          console.warn("Miniature 3D non générée pour le produit " + state.product.id, err);
+        }
         toast(
-          "Modèle importé : " + (res.materials ? res.materials.length : 0) + " matériau(x) détecté(s)",
-          "success"
+          "Modèle importé : " +
+            (res.materials ? res.materials.length : 0) +
+            " matériau(x) détecté(s)" +
+            (thumbOk ? "" : " — miniature non générée"),
+          thumbOk ? "success" : "error"
         );
         await loadProducts(state.product.id);
       } catch (err) {
@@ -604,33 +1948,39 @@
       return;
     }
 
-    if (target.closest("#upload-media-btn")) {
-      const input = document.getElementById("media-file");
-      const file = input && input.files && input.files[0];
-      if (!file) {
-        toast("Choisissez une image ou une vidéo à ajouter", "error");
+    if (target.closest("#regenerate-thumbnail-btn")) {
+      const p = state.product;
+      if (!p || p.product_type === "simple" || !p.has_model || !p.model_url) {
+        toast("Importez d'abord un modèle 3D", "error");
         return;
       }
-      if (file.size > 30 * 1024 * 1024) {
-        toast("Fichier trop volumineux (30 Mo maximum)", "error");
-        return;
-      }
-      const btn = target.closest("#upload-media-btn");
-      const statusEl = document.getElementById("media-upload-status");
+      const btn = target.closest("#regenerate-thumbnail-btn");
+      const statusEl = document.getElementById("thumbnail-status");
       btn.disabled = true;
-      if (statusEl) statusEl.textContent = "Import en cours…";
-      const formData = new FormData();
-      formData.append("file", file);
+      btn.textContent = "Capture en cours…";
+      if (statusEl) statusEl.textContent = "Génération de la miniature…";
       try {
-        await API.api("/products/" + state.product.id + "/media", { method: "POST", formData });
-        toast("Média ajouté", "success");
-        await loadProducts(state.product.id);
+        await generateAndUploadThumbnail(p);
+        toast("Miniature du catalogue recapturée", "success");
+        await loadProducts(p.id);
       } catch (err) {
         if (checkAuthError(err)) return;
-        toast(err.message, "error");
+        toast(err.message || "Impossible de recapturer la miniature", "error");
         btn.disabled = false;
+        btn.textContent = "Recapturer la miniature";
         if (statusEl) statusEl.textContent = "";
       }
+      return;
+    }
+
+    if (target.closest("#upload-media-btn")) {
+      const input = document.getElementById("media-file");
+      const files = input && input.files ? input.files : [];
+      if (!files.length) {
+        toast("Choisissez une ou plusieurs images ou vidéos à ajouter", "error");
+        return;
+      }
+      await uploadMediaFiles(files);
       return;
     }
 
@@ -682,39 +2032,12 @@
       const btn = target.closest(".preset-upload-btn");
       const card = btn.closest(".editor-card");
       const fileInput = card.querySelector(".preset-file");
-      const labelInput = card.querySelector(".preset-label-input");
-      const file = fileInput && fileInput.files && fileInput.files[0];
-      if (!file) {
-        toast("Choisissez une image à proposer", "error");
+      const files = fileInput && fileInput.files ? fileInput.files : [];
+      if (!files.length) {
+        toast("Choisissez une ou plusieurs images à proposer", "error");
         return;
       }
-      if (file.size > 5 * 1024 * 1024) {
-        toast("Image trop volumineuse (5 Mo maximum)", "error");
-        return;
-      }
-      const formData = new FormData();
-      formData.append("material_name", card.dataset.material);
-      formData.append("label", labelInput ? labelInput.value.trim() : "");
-      formData.append("file", file);
-      const previousLabel = btn.textContent;
-      btn.disabled = true;
-      btn.textContent = "Ajout…";
-      try {
-        const created = await API.api("/products/" + state.product.id + "/presets", {
-          method: "POST",
-          formData,
-        });
-        state.presets.push(created);
-        refreshPresetGallery(card);
-        if (fileInput) fileInput.value = "";
-        if (labelInput) labelInput.value = "";
-        toast("Image prédéfinie ajoutée", "success");
-      } catch (err) {
-        if (checkAuthError(err)) return;
-        toast(err.message, "error");
-      }
-      btn.disabled = false;
-      btn.textContent = previousLabel;
+      await uploadPresetFiles(card, files);
       return;
     }
 
@@ -754,26 +2077,49 @@
           ? colorRowHtml({ label: "Nouvelle couleur", value: "#22c55e", price_delta: 0 }, uid, false)
           : finishRowHtml({ label: "Satin", value: "satin", price_delta: 0 }, uid, false)
       );
+      refreshEditorSummary(card);
       return;
     }
 
     if (target.closest(".remove-option-btn")) {
       const row = target.closest(".option-row");
       const rows = row.parentElement;
+      const card = row.closest(".editor-card");
       row.remove();
       if (!rows.querySelector(".opt-default:checked")) {
         const first = rows.querySelector(".opt-default");
         if (first) first.checked = true;
       }
+      refreshEditorSummary(card);
     }
   });
 
   workspaceEl.addEventListener("change", (event) => {
     const target = event.target;
 
+    if (target.matches(".model-new-type")) {
+      syncModelCreateFields(document.getElementById("model-elements-panel"));
+      return;
+    }
+
+    if (target.matches(".preset-file")) {
+      const upload = target.closest(".preset-editor-upload");
+      const labelInput = upload && upload.querySelector(".preset-label-input");
+      const multiple = !!(target.files && target.files.length > 1);
+      if (labelInput) {
+        labelInput.disabled = multiple;
+        labelInput.placeholder = multiple ? "Nom du fichier utilisé" : "Libellé (optionnel)";
+        if (multiple) labelInput.value = "";
+      }
+      return;
+    }
+
     if (target.matches(".slot-enabled")) {
       const card = target.closest(".editor-card");
-      card.querySelector(".editor-body").classList.toggle("hidden", !target.checked);
+      const toggle = card.querySelector(".editor-toggle");
+      if (toggle) toggle.disabled = !target.checked;
+      setEditorExpanded(card, target.checked);
+      refreshEditorSummary(card);
       return;
     }
 
@@ -788,6 +2134,7 @@
           colorRowHtml({ label: "Bleu", value: "#4f8cff", price_delta: 0 }, card.dataset.uid, true)
         );
       }
+      refreshEditorSummary(card);
       return;
     }
 
@@ -807,6 +2154,7 @@
               : finishRowHtml({ label: "Mat", value: "mat", price_delta: 0 }, uid, true);
         }
       }
+      refreshEditorSummary(card);
       return;
     }
 
@@ -819,6 +2167,93 @@
           labelInput.value = FINISH_LABELS[target.value] || "";
         }
       }
+      return;
+    }
+
+    if (target.matches(".opt-hex")) {
+      const row = target.closest(".option-row");
+      const normalized = normalizeHexColor(target.value);
+      const colorInput = row.querySelector('input[type="color"].opt-value');
+      if (!normalized) {
+        target.classList.add("is-invalid");
+        return;
+      }
+      target.classList.remove("is-invalid");
+      target.value = normalized;
+      if (colorInput) colorInput.value = normalized;
+      return;
+    }
+
+    if (target.matches('input[type="color"].opt-value')) {
+      const row = target.closest(".option-row");
+      const hexInput = row.querySelector(".opt-hex");
+      if (hexInput) {
+        hexInput.value = target.value;
+        hexInput.classList.remove("is-invalid");
+      }
+    }
+  });
+
+  function dropZoneFromEvent(event) {
+    const target = event.target && event.target.closest ? event.target : null;
+    if (!target) return null;
+    const mediaZone = target.closest(".media-upload-row");
+    if (mediaZone) return { zone: mediaZone, kind: "media" };
+    const presetZone = target.closest(".preset-editor-upload");
+    if (presetZone) return { zone: presetZone, kind: "preset" };
+    return null;
+  }
+
+  document.addEventListener("dragover", (event) => {
+    if (!event.dataTransfer || !Array.from(event.dataTransfer.types || []).includes("Files")) {
+      return;
+    }
+    const found = dropZoneFromEvent(event);
+    if (!found) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    found.zone.classList.add("drag-over");
+  });
+
+  document.addEventListener("dragleave", (event) => {
+    const found = dropZoneFromEvent(event);
+    if (!found) return;
+    if (event.relatedTarget && found.zone.contains(event.relatedTarget)) return;
+    found.zone.classList.remove("drag-over");
+  });
+
+  document.addEventListener("drop", async (event) => {
+    const found = dropZoneFromEvent(event);
+    if (!found) return;
+    event.preventDefault();
+    found.zone.classList.remove("drag-over");
+    const files = event.dataTransfer ? Array.from(event.dataTransfer.files || []) : [];
+    if (!files.length) return;
+    if (found.kind === "media") {
+      await uploadMediaFiles(files);
+    } else {
+      const card = found.zone.closest(".editor-card");
+      await uploadPresetFiles(card, files);
+    }
+  });
+
+  workspaceEl.addEventListener("input", (event) => {
+    const target = event.target;
+
+    if (target.matches(".opt-hex")) {
+      const row = target.closest(".option-row");
+      const colorInput = row.querySelector('input[type="color"].opt-value');
+      const normalized = normalizeHexColor(target.value);
+      if (normalized) {
+        target.classList.remove("is-invalid");
+        if (colorInput) colorInput.value = normalized;
+      }
+      return;
+    }
+
+    if (target.matches(".slot-label") || target.matches(".opt-label")) {
+      const card = target.closest(".editor-card");
+      refreshEditorSummary(card);
     }
   });
 
@@ -828,7 +2263,6 @@
     let anyDefaultChecked = rows.some((row) => row.querySelector(".opt-default").checked);
     rows.forEach((row, index) => {
       const optLabel = row.querySelector(".opt-label").value.trim();
-      const value = row.querySelector(".opt-value").value;
       const delta = parseFloat(row.querySelector(".opt-delta").value);
       let isDefault = row.querySelector(".opt-default").checked;
       if (!anyDefaultChecked && index === 0) {
@@ -841,6 +2275,30 @@
       if (!optLabel) {
         errors.push("Nom d'option requis pour « " + label + " »");
         return;
+      }
+      const hexInput = row.querySelector(".opt-hex");
+      let value;
+      if (hexInput) {
+        const normalized = normalizeHexColor(hexInput.value);
+        if (!normalized) {
+          hexInput.classList.add("is-invalid");
+          errors.push(
+            "Couleur invalide pour « " + optLabel + " » (format #RRGGBB attendu)"
+          );
+          return;
+        }
+        hexInput.classList.remove("is-invalid");
+        hexInput.value = normalized;
+        const colorInput = row.querySelector('input[type="color"].opt-value');
+        if (colorInput) colorInput.value = normalized;
+        value = normalized;
+      } else {
+        const valueInput = row.querySelector(".opt-value");
+        value = valueInput ? valueInput.value : "";
+        if (row.querySelector("select.opt-value") && !FINISH_KEYS.includes(value)) {
+          errors.push("Finition invalide pour « " + optLabel + " »");
+          return;
+        }
       }
       options.push({
         label: optLabel,
@@ -886,12 +2344,18 @@
       btn.disabled = true;
       btn.textContent = "Enregistrement…";
       try {
-        await API.api("/products/" + p.id, {
+        const updated = await API.api("/products/" + p.id, {
           method: "PATCH",
           body: { nom, categorie, base_price, tva_rate, stock_quantity, description },
         });
+        if (state.product && state.product.id === p.id && updated) {
+          state.product = updated;
+          syncProductInList(updated);
+          renderProductList();
+        }
+        btn.disabled = false;
+        btn.textContent = "Enregistrer";
         toast("Produit enregistré", "success");
-        await loadProducts(p.id);
       } catch (err) {
         if (checkAuthError(err)) return;
         toast(err.message, "error");
@@ -961,12 +2425,35 @@
       btn.disabled = true;
       btn.textContent = "Enregistrement…";
       try {
-        await API.api("/products/" + p.id + "/customization", {
+        const res = await API.api("/products/" + p.id + "/customization", {
           method: "PUT",
           body: { slots: slotsPayload },
         });
+        if (state.product && state.product.id === p.id) {
+          state.product.slots =
+            res && Array.isArray(res.slots) ? res.slots : slotsPayload;
+          state.expandedMaterials = new Set();
+          cards.forEach((card) => {
+            if (
+              card.querySelector(".slot-enabled").checked &&
+              card.classList.contains("is-expanded")
+            ) {
+              state.expandedMaterials.add(card.dataset.material);
+            }
+          });
+          syncProductInList(state.product);
+          renderProductList();
+          const scrollY = window.scrollY;
+          const rootStyle = document.documentElement.style;
+          const previousAnchor = rootStyle.overflowAnchor;
+          rootStyle.overflowAnchor = "none";
+          const modelPanel = document.getElementById("model-panel");
+          if (modelPanel) modelPanel.outerHTML = modelPanelHtml();
+          renderCustomizationPanel();
+          window.scrollTo({ top: scrollY, behavior: "instant" });
+          rootStyle.overflowAnchor = previousAnchor;
+        }
         toast("Personnalisation enregistrée", "success");
-        await loadProducts(p.id);
       } catch (err) {
         if (checkAuthError(err)) return;
         toast(err.message, "error");
@@ -1017,6 +2504,25 @@
     if (!Array.isArray(selections) || !selections.length) return "";
     const chips = selections
       .map((entry) => {
+        if (entry.slot_kind === "model") {
+          const delta = Number(entry.price_delta)
+            ? ' <span class="delta">' + Layout.formatDelta(entry.price_delta) + "</span>"
+            : "";
+          if (entry.slot_type === "part") {
+            return (
+              '<span class="sel-chip sel-chip-model"><b>' + esc(entry.slot_label) +
+              "</b> Pièce 3D · " + esc(entry.label || "variante") + delta + "</span>"
+            );
+          }
+          return (
+            '<span class="sel-chip sel-chip-model">' +
+            '<span class="swatch-dot" style="background:' +
+            esc(entry.color || entry.value || "#ffffff") + '"></span>' +
+            "<b>" + esc(entry.slot_label) + "</b> Texte 3D « " +
+            esc(entry.text || "") + " » — " + esc(entry.label || entry.color || "") +
+            delta + "</span>"
+          );
+        }
         if (entry.slot_type === "image") {
           if (!entry.url) {
             return '<span class="sel-chip"><b>' + esc(entry.slot_label) + "</b> sans image</span>";

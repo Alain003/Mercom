@@ -32,7 +32,7 @@
     }
   }
 
-  function loadThumbnail(url) {
+  function loadThumbnail(url, productId) {
     if (thumbPromises.has(url)) return thumbPromises.get(url);
     const stored = readStoredThumb(url);
     let promise;
@@ -43,7 +43,16 @@
         thumbChain = thumbChain.then(async () => {
           try {
             const mod = await loadThumbModule();
-            const dataUrl = await mod.renderTopThumbnail(url);
+            let slots = [];
+            if (productId != null) {
+              try {
+                const detail = await API.api("/products/" + productId, { auth: false });
+                slots = detail && Array.isArray(detail.slots) ? detail.slots : [];
+              } catch (err) {
+                slots = [];
+              }
+            }
+            const dataUrl = await mod.renderTopThumbnail(url, slots);
             writeStoredThumb(url, dataUrl);
             resolve(dataUrl);
           } catch (err) {
@@ -72,7 +81,7 @@
     grid.querySelectorAll(".product-art[data-model-url]").forEach((node) => {
       const url = node.dataset.modelUrl;
       if (!url) return;
-      loadThumbnail(url).then((dataUrl) => applyThumb(node, dataUrl));
+      loadThumbnail(url, node.dataset.productId).then((dataUrl) => applyThumb(node, dataUrl));
     });
   }
 
@@ -107,10 +116,17 @@
           Layout.escapeHtml(thumb) +
           '" alt="" loading="lazy" decoding="async"></div>';
       }
+    } else if (product.thumbnail_url) {
+      art =
+        '<div class="product-art has-thumb" aria-hidden="true">' +
+        '<img class="product-thumb" src="' +
+        Layout.escapeHtml(product.thumbnail_url) +
+        '" alt="" loading="lazy" decoding="async"></div>';
     } else {
       const modelAttr =
         product.has_model && product.model_url
-          ? ' data-model-url="' + Layout.escapeHtml(product.model_url) + '"'
+          ? ' data-model-url="' + Layout.escapeHtml(product.model_url) +
+            '" data-product-id="' + Layout.escapeHtml(product.id) + '"'
           : "";
       art =
         '<div class="product-art" aria-hidden="true"' + modelAttr + '><div class="cube">' +

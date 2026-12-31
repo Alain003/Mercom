@@ -87,6 +87,37 @@ CREATE TABLE IF NOT EXISTS preset_images (
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE IF NOT EXISTS model_slots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    slot_type TEXT NOT NULL CHECK (slot_type IN ('part', 'text')),
+    label TEXT NOT NULL,
+    anchor_name TEXT NOT NULL,
+    replace_node_name TEXT NOT NULL DEFAULT '',
+    transform_json TEXT NOT NULL DEFAULT '{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}',
+    max_length INTEGER NOT NULL DEFAULT 12,
+    text_size REAL NOT NULL DEFAULT 0.25,
+    text_depth REAL NOT NULL DEFAULT 0.04,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS model_slot_options (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slot_id INTEGER NOT NULL REFERENCES model_slots(id) ON DELETE CASCADE,
+    label TEXT NOT NULL,
+    value TEXT NOT NULL DEFAULT '',
+    glb_filename TEXT NOT NULL DEFAULT '',
+    original_name TEXT NOT NULL DEFAULT '',
+    size INTEGER NOT NULL DEFAULT 0,
+    price_delta REAL NOT NULL DEFAULT 0,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    position INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS configurations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     share_code TEXT NOT NULL UNIQUE,
@@ -183,6 +214,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_product_media_thumbnail
 CREATE INDEX IF NOT EXISTS idx_slots_product ON customization_slots(product_id);
 CREATE INDEX IF NOT EXISTS idx_options_slot ON slot_options(slot_id);
 CREATE INDEX IF NOT EXISTS idx_presets_product ON preset_images(product_id, material_name);
+CREATE INDEX IF NOT EXISTS idx_model_slots_product ON model_slots(product_id, position);
+CREATE INDEX IF NOT EXISTS idx_model_options_slot ON model_slot_options(slot_id, is_active);
 CREATE INDEX IF NOT EXISTS idx_configs_product ON configurations(product_id);
 CREATE INDEX IF NOT EXISTS idx_orders_config ON orders(configuration_id);
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, read_at, created_at);
@@ -371,6 +404,58 @@ def _migrate_simple_products(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_product_thumbnail(conn: sqlite3.Connection) -> None:
+    _add_column(conn, "products", "thumbnail_filename", "TEXT NOT NULL DEFAULT ''")
+
+
+def _migrate_model_slots(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS model_slots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+            slot_type TEXT NOT NULL CHECK (slot_type IN ('part', 'text')),
+            label TEXT NOT NULL,
+            anchor_name TEXT NOT NULL,
+            replace_node_name TEXT NOT NULL DEFAULT '',
+            transform_json TEXT NOT NULL DEFAULT '{"position":[0,0,0],"rotation":[0,0,0],"scale":[1,1,1]}',
+            max_length INTEGER NOT NULL DEFAULT 12,
+            text_size REAL NOT NULL DEFAULT 0.25,
+            text_depth REAL NOT NULL DEFAULT 0.04,
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS model_slot_options (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            slot_id INTEGER NOT NULL REFERENCES model_slots(id) ON DELETE CASCADE,
+            label TEXT NOT NULL,
+            value TEXT NOT NULL DEFAULT '',
+            glb_filename TEXT NOT NULL DEFAULT '',
+            original_name TEXT NOT NULL DEFAULT '',
+            size INTEGER NOT NULL DEFAULT 0,
+            price_delta REAL NOT NULL DEFAULT 0,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_model_slots_product "
+        "ON model_slots(product_id, position)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_model_options_slot "
+        "ON model_slot_options(slot_id, is_active)"
+    )
+
+
 def _migrate_payments(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
@@ -431,6 +516,8 @@ MIGRATIONS: list[tuple[int, object]] = [
     (5, _migrate_push_subscriptions),
     (6, _migrate_payments),
     (7, _migrate_simple_products),
+    (8, _migrate_product_thumbnail),
+    (9, _migrate_model_slots),
 ]
 
 
@@ -473,6 +560,7 @@ def init_db() -> None:
     config.PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
     config.PDFS_DIR.mkdir(parents=True, exist_ok=True)
     config.MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    config.THUMBNAILS_DIR.mkdir(parents=True, exist_ok=True)
     with get_db() as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)

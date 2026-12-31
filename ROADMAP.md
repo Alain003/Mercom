@@ -19,12 +19,17 @@ Le plan initial reste la référence. Il a été exécuté en 4 phases :
   (Ruff + pytest + syntaxe JS + ESLint + Playwright), suites E2E Playwright, README et
   `.env.example` à jour.
 
-Validation actuelle : **57 tests pytest passent**, **Ruff OK**, **15 tests Vitest passent**,
-**ESLint OK**, build Vite OK, **3 tests E2E Playwright passent** avec Edge local
+Validation actuelle : **72 tests pytest passent**, **Ruff OK**, **48 tests Vitest passent**,
+**ESLint OK**, build Vite OK, **8 tests E2E Playwright passent** avec Edge local
 (`E2E_CHANNEL=msedge`, base de démonstration isolée), et **build Docker + `docker compose up`
 validé** (healthcheck, Redis, volume persistant après redémarrage). Le téléchargement de
 Chromium Playwright a été interrompu par timeout réseau ; le fallback Edge système a été
 utilisé. Le push/Stripe sont testés en mode simulé/mocké sans clés réelles.
+
+Dernier lot fonctionnel : **éléments 3D du modèle** (pièces `.glb` et textes extrudés ancrés aux
+nœuds du GLB, jusqu'à 12 éléments et 24 options par élément, suppléments intégrés au prix, au
+partage, au devis, au PDF et à l'export GLB, miniatures dashboard avec pièces par défaut) et
+**file d'import multiple** côté commerçant (validation locale, progression, bilan succès/échecs).
 
 Durcissement avant soutenance : retrait de `encrypted.data` du dépôt et ajout au `.gitignore`,
 décrément de stock atomique (plus de course sur les acceptations concurrentes), rate limit et
@@ -53,6 +58,10 @@ demandes couvert en E2E.
 7. **Autres améliorations lourdes** : modes de fusion avancés entre calques, notifications push,
    archivage des PDF, export 3D. — **Fait** (modes de fusion, Web Push VAPID, archives PDF
    versionnées, export GLB).
+8. **Compléments produit** : éléments 3D du modèle (variantes de pièces `.glb`, textes extrudés
+   et couleurs) et file d'import multiple des médias / images prédéfinies. — **Fait** (tables
+   `model_slots` / `model_slot_options`, migration 9, panneau dashboard, intégration
+   configurateur / devis / PDF / export GLB, `upload-queue.js`).
 
 > Notes : les éléments ci-dessus ont été exécutés après accord explicite. Les tests locaux
 > Stripe/Web Push restent mockés/simulés (aucune clé réelle) et le build Docker a été validé

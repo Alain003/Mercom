@@ -2,6 +2,8 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
+import { FontLoader } from "three/addons/loaders/FontLoader.js";
+import { TextGeometry } from "three/addons/geometries/TextGeometry.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import {
   canvasBlendOperation,
@@ -17,13 +19,15 @@ import {
   normalizeImageTransform,
 } from "./image-transform.js";
 
-export const FINISH_PRESETS = {
-  mat: { roughness: 0.92, metalness: 0.0 },
-  satin: { roughness: 0.55, metalness: 0.08 },
-  brillant: { roughness: 0.12, metalness: 0.0 },
-  metallique: { roughness: 0.28, metalness: 0.88 },
-  brose: { roughness: 0.45, metalness: 0.8 },
-};
+import { FINISH_PRESETS } from "./finish-presets.js";
+import { modelTransformMatrix } from "./model-elements.js";
+
+const MODEL_FONT_URL = new URL(
+  "../assets/fonts/droid_sans_regular.typeface.json",
+  import.meta.url
+).href;
+
+export { FINISH_PRESETS };
 
 export class ProductViewer {
   constructor(container) {
@@ -41,6 +45,16 @@ export class ProductViewer {
     this.geometryOwners = new WeakMap();
     this.projectedGeometries = new Set();
     this.modelRoot = null;
+    this.baseRoot = null;
+    this.baseNodes = new Map();
+    this.baseNodeMatrices = new Map();
+    this.baseSanitizedNodes = new Map();
+    this.baseSanitizedMatrices = new Map();
+    this.modelElementGroups = new Map();
+    this.replacedNodes = new Map();
+    this.modelElementToken = 0;
+    this.modelElementPromise = Promise.resolve();
+    this.fontPromise = null;
     this.modelCenter = new THREE.Vector3(0, 1.05, 0);
     this.modelRadius = 1;
     this.userInteracted = false;
@@ -206,6 +220,7 @@ export class ProductViewer {
     const gltf = await loader.loadAsync(url);
     if (token !== this.loadToken) return false;
 
+    this.clearModelElements();
     this._clearModel();
 
     const root = gltf.scene;
@@ -224,10 +239,34 @@ export class ProductViewer {
     wrapper.position.set(0, scaledSize.y / 2 + 0.002, 0);
     this.scene.add(wrapper);
     this.modelRoot = wrapper;
+    this.baseRoot = root;
     this.modelCenter.set(0, scaledSize.y / 2, 0);
     this.modelRadius = Math.max(scaledSize.length() / 2, 0.35);
     this.userInteracted = false;
     this.controls.autoRotate = true;
+
+    wrapper.updateMatrixWorld(true);
+    const rootInverse = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    this.baseNodes.clear();
+    this.baseNodeMatrices.clear();
+    this.baseSanitizedNodes.clear();
+    this.baseSanitizedMatrices.clear();
+    root.traverse((object) => {
+      if (!object.name) return;
+      const relative = new THREE.Matrix4().multiplyMatrices(
+        rootInverse,
+        object.matrixWorld
+      );
+      if (!this.baseNodes.has(object.name)) {
+        this.baseNodes.set(object.name, object);
+        this.baseNodeMatrices.set(object.name, relative);
+      }
+      const sanitized = THREE.PropertyBinding.sanitizeNodeName(object.name);
+      if (!this.baseSanitizedNodes.has(sanitized)) {
+        this.baseSanitizedNodes.set(sanitized, object);
+        this.baseSanitizedMatrices.set(sanitized, relative);
+      }
+    });
 
     const cloneMap = new Map();
     this.materialsByName.clear();
@@ -282,6 +321,210 @@ export class ProductViewer {
     });
   }
 
+  _findBaseNode(name) {
+    if (!name) return null;
+    const sanitized = THREE.PropertyBinding.sanitizeNodeName(name);
+    return this.baseNodes.get(name) || this.baseSanitizedNodes.get(sanitized) || null;
+  }
+
+  _findBaseNodeMatrix(name) {
+    if (!name) return null;
+    const sanitized = THREE.PropertyBinding.sanitizeNodeName(name);
+    const matrix =
+      this.baseNodeMatrices.get(name) || this.baseSanitizedMatrices.get(sanitized);
+    return matrix ? matrix.clone() : null;
+  }
+
+  _disposeElementGroup(group) {
+    if (!group) return;
+    const materials = new Set();
+    group.traverse((object) => {
+      if (!object.isMesh) return;
+      if (object.geometry) object.geometry.dispose();
+      const list = Array.isArray(object.material)
+        ? object.material
+        : [object.material];
+      for (const material of list) {
+        if (material) materials.add(material);
+      }
+    });
+    for (const material of materials) {
+      for (const key of [
+        "map",
+        "normalMap",
+        "roughnessMap",
+        "metalnessMap",
+        "emissiveMap",
+        "aoMap",
+        "alphaMap",
+      ]) {
+        const texture = material[key];
+        if (texture && typeof texture.dispose === "function") texture.dispose();
+      }
+      if (typeof material.dispose === "function") material.dispose();
+    }
+  }
+
+  _restoreReplacedNodes() {
+    for (const [node, info] of this.replacedNodes.entries()) {
+      if (!node.parent && info.parent) {
+        if (info.next && info.next.parent === info.parent) {
+          const index = info.parent.children.indexOf(info.next);
+          info.parent.children.splice(index, 0, node);
+          node.parent = info.parent;
+        } else {
+          info.parent.add(node);
+        }
+      }
+    }
+    this.replacedNodes.clear();
+  }
+
+  _detachBaseNode(name) {
+    const node = this._findBaseNode(name);
+    if (!node || !node.parent || this.replacedNodes.has(node)) return;
+    this.replacedNodes.set(node, {
+      parent: node.parent,
+      next: node.nextSibling,
+    });
+    node.parent.remove(node);
+  }
+
+  _removeModelElementGroups() {
+    for (const group of this.modelElementGroups.values()) {
+      if (group.parent) group.parent.remove(group);
+      this._disposeElementGroup(group);
+    }
+    this.modelElementGroups.clear();
+    this._restoreReplacedNodes();
+  }
+
+  clearModelElements() {
+    this.modelElementToken += 1;
+    this._removeModelElementGroups();
+  }
+
+  _loadFont() {
+    if (!this.fontPromise) {
+      this.fontPromise = new Promise((resolve, reject) => {
+        const loader = new FontLoader();
+        loader.load(MODEL_FONT_URL, resolve, undefined, reject);
+      });
+      this.fontPromise.catch(() => {
+        this.fontPromise = null;
+      });
+    }
+    return this.fontPromise;
+  }
+
+  _makeModelHolder(matrix) {
+    const holder = new THREE.Group();
+    holder.matrixAutoUpdate = false;
+    holder.matrix.copy(matrix);
+    return holder;
+  }
+
+  async _buildPartElement(entry, matrix) {
+    const gltf = await new GLTFLoader().loadAsync(entry.url);
+    const variant = gltf.scene;
+    variant.traverse((object) => {
+      if (!object.isMesh) return;
+      object.castShadow = true;
+      object.receiveShadow = true;
+    });
+    const holder = this._makeModelHolder(matrix);
+    holder.name = "forma3d-part-" + entry.slot_id;
+    holder.add(variant);
+    return holder;
+  }
+
+  async _buildTextElement(entry, matrix) {
+    const font = await this._loadFont();
+    const geometry = new TextGeometry(String(entry.text || ""), {
+      font,
+      size: Number(entry.text_size) || 0.25,
+      depth: Number(entry.text_depth) || 0.04,
+      curveSegments: 6,
+      bevelEnabled: false,
+    });
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox;
+    if (!box || box.isEmpty()) {
+      geometry.dispose();
+      throw new Error("Texte 3D vide");
+    }
+    geometry.translate(
+      -(box.min.x + box.max.x) / 2,
+      -(box.min.y + box.max.y) / 2,
+      0
+    );
+    const material = new THREE.MeshStandardMaterial({
+      color: entry.color || entry.value || "#ffffff",
+      roughness: 0.42,
+      metalness: 0.08,
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const holder = this._makeModelHolder(matrix);
+    holder.name = "forma3d-text-" + entry.slot_id;
+    holder.add(mesh);
+    return holder;
+  }
+
+  async applyModelSelections(entries = []) {
+    const task = this._applyModelSelections(entries);
+    this.modelElementPromise = task.catch(() => {});
+    return task;
+  }
+
+  async _applyModelSelections(entries = []) {
+    const token = this.modelElementToken + 1;
+    this.modelElementToken = token;
+    this._removeModelElementGroups();
+    if (!this.baseRoot) return;
+    const list = Array.isArray(entries) ? entries : [];
+    const tasks = [];
+    for (const entry of list) {
+      if (!entry || !entry.anchor_name) continue;
+      const anchor = this._findBaseNodeMatrix(entry.anchor_name);
+      if (!anchor) continue;
+      const matrix = anchor.multiply(modelTransformMatrix(entry.transform));
+      if (entry.slot_type === "part" && entry.url) {
+        tasks.push({
+          entry,
+          promise: this._buildPartElement(entry, matrix),
+        });
+      } else if (entry.slot_type === "text" && String(entry.text || "").trim()) {
+        tasks.push({
+          entry,
+          promise: this._buildTextElement(entry, matrix),
+        });
+      }
+    }
+    if (!tasks.length) return;
+    const settled = await Promise.allSettled(tasks.map((task) => task.promise));
+    if (token !== this.modelElementToken || !this.baseRoot) {
+      for (const result of settled) {
+        if (result.status === "fulfilled") this._disposeElementGroup(result.value);
+      }
+      return;
+    }
+    settled.forEach((result, index) => {
+      if (result.status !== "fulfilled") {
+        console.warn("Élément 3D non chargé", tasks[index].entry.slot_id, result.reason);
+        return;
+      }
+      const entry = tasks[index].entry;
+      const holder = result.value;
+      this.baseRoot.add(holder);
+      this.modelElementGroups.set(entry.slot_id, holder);
+      if (entry.slot_type === "part" && entry.replace_node_name) {
+        this._detachBaseNode(entry.replace_node_name);
+      }
+    });
+  }
+
   _clearModel() {
     if (this.modelRoot) {
       this.scene.remove(this.modelRoot);
@@ -291,6 +534,12 @@ export class ProductViewer {
       for (const material of this.baseState.keys()) material.dispose();
       this.modelRoot = null;
     }
+    this.baseRoot = null;
+    this.baseNodes.clear();
+    this.baseNodeMatrices.clear();
+    this.baseSanitizedNodes.clear();
+    this.baseSanitizedMatrices.clear();
+    this.replacedNodes.clear();
     this.materialsByName.clear();
     this.meshesByName.clear();
     this.baseState.clear();
@@ -470,6 +719,7 @@ export class ProductViewer {
     if (!this.modelRoot) {
       throw new Error("Aucun modèle 3D disponible pour l'export");
     }
+    await this.modelElementPromise;
     const exporter = new GLTFExporter();
     const binary = options.binary !== false;
     const result = await exporter.parseAsync(this.modelRoot, {
@@ -887,6 +1137,7 @@ export class ProductViewer {
     this.renderer.setAnimationLoop(null);
     this.resizeObserver.disconnect();
     window.removeEventListener("resize", this._onResize);
+    this.clearModelElements();
     this._clearModel();
     this.controls.dispose();
     this.renderer.dispose();

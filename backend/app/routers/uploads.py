@@ -18,6 +18,7 @@ TEXTURE_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp)$")
 PRESET_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp)$")
 PREVIEW_NAME_RE = re.compile(r"^[0-9a-f]{32}\.webp$")
 MEDIA_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp|mp4|webm)$")
+THUMBNAIL_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|webp)$")
 
 IMAGE_FORMATS = {
     "PNG": ("png", "image/png"),
@@ -109,6 +110,17 @@ def get_product_media(filename: str):
     path = config.MEDIA_DIR / filename
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Média introuvable")
+    return FileResponse(path, media_type=MEDIA_TYPES[match.group(1)])
+
+
+@router.get("/uploads/thumbnails/{filename}")
+def get_product_thumbnail(filename: str):
+    match = THUMBNAIL_NAME_RE.match(filename)
+    if not match:
+        raise HTTPException(status_code=404, detail="Miniature introuvable")
+    path = config.THUMBNAILS_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Miniature introuvable")
     return FileResponse(path, media_type=MEDIA_TYPES[match.group(1)])
 
 

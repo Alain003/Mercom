@@ -1,4 +1,4 @@
-import sqlite3
+﻿import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -298,12 +298,12 @@ def test_migrations_are_idempotent():
             row["version"]
             for row in conn.execute("SELECT version FROM schema_migrations ORDER BY version")
         ]
-        assert first == second == [1, 2, 3, 4, 5, 6, 7]
+        assert first == second == [1, 2, 3, 4, 5, 6, 7, 8, 9]
         user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)")}
         product_cols = {r["name"] for r in conn.execute("PRAGMA table_info(products)")}
         order_cols = {r["name"] for r in conn.execute("PRAGMA table_info(orders)")}
         assert "token_version" in user_cols
-        assert {"tva_rate", "stock_quantity"} <= product_cols
+        assert {"tva_rate", "stock_quantity", "thumbnail_filename"} <= product_cols
         assert {
             "subtotal",
             "discount_amount",

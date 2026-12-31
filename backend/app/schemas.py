@@ -72,10 +72,54 @@ class CustomizationIn(BaseModel):
     slots: list[SlotIn] = []
 
 
+class ModelTransformIn(BaseModel):
+    position: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    rotation: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    scale: tuple[float, float, float] = (1.0, 1.0, 1.0)
+
+
+class ModelSlotIn(BaseModel):
+    slot_type: Literal["part", "text"]
+    label: str = Field(min_length=1, max_length=80)
+    anchor_name: str = Field(min_length=1, max_length=120)
+    replace_node_name: str = Field(default="", max_length=120)
+    transform: ModelTransformIn = Field(default_factory=ModelTransformIn)
+    max_length: int = Field(default=12, ge=1, le=60)
+    text_size: float = Field(default=0.25, ge=0.05, le=2)
+    text_depth: float = Field(default=0.04, ge=0.005, le=0.5)
+    position: int = Field(default=0, ge=0, le=1000)
+
+
+class ModelSlotUpdate(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=80)
+    anchor_name: str | None = Field(default=None, min_length=1, max_length=120)
+    replace_node_name: str | None = Field(default=None, max_length=120)
+    transform: ModelTransformIn | None = None
+    max_length: int | None = Field(default=None, ge=1, le=60)
+    text_size: float | None = Field(default=None, ge=0.05, le=2)
+    text_depth: float | None = Field(default=None, ge=0.005, le=0.5)
+    position: int | None = Field(default=None, ge=0, le=1000)
+
+
+class TextOptionIn(BaseModel):
+    label: str = Field(min_length=1, max_length=80)
+    value: str = Field(min_length=1, max_length=16)
+    price_delta: float = Field(default=0, ge=0)
+    is_default: bool = False
+
+
+class ModelOptionUpdate(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=80)
+    value: str | None = Field(default=None, min_length=1, max_length=16)
+    price_delta: float | None = Field(default=None, ge=0)
+    is_default: bool | None = None
+
+
 class ConfigIn(BaseModel):
     product_id: int
     nom: str = Field(default="", max_length=120)
     selections: dict[str, dict[str, Any]] = {}
+    model_selections: dict[str, dict[str, Any]] = {}
 
 
 class OrderIn(BaseModel):

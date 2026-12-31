@@ -41,7 +41,7 @@ function extractDetail(data) {
 }
 
 async function api(path, options = {}) {
-  const { method = "GET", body, formData, auth = true } = options;
+  const { method = "GET", body, formData, auth = true, signal } = options;
   const headers = {};
 
   let payload;
@@ -53,18 +53,21 @@ async function api(path, options = {}) {
   }
 
   let response;
+  let text;
   try {
     response = await fetch("/api" + path, {
       method,
       headers,
       body: payload,
       credentials: "same-origin",
+      signal,
     });
+    text = await response.text();
   } catch (err) {
+    if (err && err.name === "AbortError") throw err;
     throw new ApiError("Impossible de joindre le serveur", 0);
   }
 
-  const text = await response.text();
   let data = null;
   if (text) {
     try {

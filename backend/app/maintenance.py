@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 PREVIEW_NAME_RE = re.compile(r"^[0-9a-f]{32}\.webp$")
 IMAGE_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp)$")
 MEDIA_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|webp|mp4|webm)$")
+THUMBNAIL_NAME_RE = re.compile(r"^[0-9a-f]{32}\.(png|webp)$")
 _RELEASE_LOCK_SCRIPT = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then
     return redis.call('DEL', KEYS[1])
@@ -95,6 +96,25 @@ def purge_orphan_uploads(
     return removed
 
 
+def purge_orphan_thumbnails(
+    grace_seconds: int | None = None, now: float | None = None
+) -> int:
+    if not config.THUMBNAILS_DIR.is_dir():
+        return 0
+    with get_db() as db:
+        referenced = {
+            row["thumbnail_filename"]
+            for row in db.execute(
+                "SELECT thumbnail_filename FROM products WHERE thumbnail_filename != ''"
+            ).fetchall()
+        }
+    grace = config.PREVIEW_ORPHAN_GRACE_SECONDS if grace_seconds is None else grace_seconds
+    current = time.time() if now is None else now
+    return _purge_orphan_files(
+        config.THUMBNAILS_DIR, THUMBNAIL_NAME_RE, referenced, grace, current
+    )
+
+
 def purge_orphan_pdfs(
     grace_seconds: int | None = None, now: float | None = None
 ) -> int:
@@ -167,6 +187,7 @@ def release_maintenance_lock(token: str) -> None:
 def run_maintenance_once() -> None:
     purge_orphan_previews()
     purge_orphan_uploads()
+    purge_orphan_thumbnails()
     purge_orphan_pdfs()
     prune_pdf_archives()
     purge_orphan_configurations()

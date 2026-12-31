@@ -222,6 +222,14 @@ def build_order_pdf(row: dict, preview_path: Path | None) -> bytes:
             delta = 0.0
         deltas += delta
         label = entry.get("label") or ("Image client" if entry.get("slot_type") == "image" else "—")
+        if entry.get("slot_kind") == "model":
+            if entry.get("slot_type") == "text":
+                label = (
+                    f'Texte « {entry.get("text") or ""} » — '
+                    f'{entry.get("label") or ""} ({entry.get("color") or ""})'
+                )
+            else:
+                label = f'Pièce 3D : {entry.get("label") or "variante"}'
         rows.append(
             [
                 cell(entry.get("slot_label") or entry.get("material_name") or "Surface"),

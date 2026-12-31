@@ -10,7 +10,7 @@ remise / acompte et paiement simulé ou en ligne (Stripe), et de suivre leurs de
 - **Frontend** : HTML / CSS / JavaScript vanilla + **Three.js vendorisé** (`frontend/vendor/`), build **Vite**
 - **Temps réel** : Server-Sent Events (SSE) — mémoire locale ou Redis pub/sub multi-instances
 - **Paiement & Push** : paiement simulé (démo) ou **Stripe Checkout** + webhooks signés ; **Web Push** VAPID
-- **Tests & qualité** : pytest (API/backend, 62 tests) + Ruff + Vitest (15 tests JS) + ESLint + Playwright (E2E, exécuté en CI)
+- **Tests & qualité** : pytest (API/backend, 72 tests) + Ruff + Vitest (48 tests JS) + ESLint + Playwright (E2E, exécuté en CI)
 - **Conteneurisation / CI** : Dockerfile, docker-compose (application + Redis), GitHub Actions
 - **UI** : français, thème sombre, responsive, devise MGA
 
@@ -25,12 +25,14 @@ remise / acompte et paiement simulé ou en ligne (Stripe), et de suivre leurs de
 | Connexion Google | OAuth 2.0 côté serveur, réservée aux comptes **clients** : création automatique ou liaison à un compte client de même e-mail. Un compte commerçant ne peut pas se connecter via Google. |
 | Sécurité HTTP | Cookies `httpOnly`, vérification d'origine sur les méthodes mutantes lorsque le cookie de session est présent (anti-CSRF), en-têtes `nosniff` / `DENY` / `Referrer-Policy` / `Permissions-Policy`, CORS configurable, limitation de débit par IP (connexion, inscription, reset, uploads, devis). |
 | Produits | CRUD côté commerçant, brouillon / publié, prix de base HT, **TVA par produit** (0 % par défaut), **stock nullable** (`NULL` = illimité), catégorie, description. Catalogue public avec recherche. |
-| Produits simples | Type `simple` choisi à la création (non modifiable ensuite) pour un produit fixe non personnalisable : galerie de **médias** gérée par le commerçant (jusqu'à 12 images JPG / PNG / WebP 5 Mo max ou vidéos MP4 / WebM 30 Mo max, vignette choisie explicitement, publication refusée sans média, dépublication automatique si le dernier média est supprimé). Côté client, fiche dédiée `produit.html?id=…` (galerie, prix HT / TVA / TTC dynamique, quantité, stock) et commande directe `POST /api/orders/simple` sans configurateur 3D ni calques, avec le même suivi, PDF et notifications qu'une demande classique. |
-| Espace commerçant | Onglets **Produits** (liste, création / édition, type personnalisable 3D ou simple, modèle 3D, surfaces, TVA, stock, images prédéfinies en vignettes pour les produits 3D, panneau médias pour les produits simples) et **Demandes de devis** (cartes repliables avec statut, paiement et total TTC en en-tête, recherche, filtre, export CSV, réponse, devis/remise/acompte, statut, paiement simulé/Stripe, PDF ; ouverture directe via `#order-id`). |
-| Modèle 3D | Import `.glb` (50 Mo max), détection des **matériaux nommés** par parseur GLB maison (`backend/app/glb.py`). |
+| Produits simples | Type `simple` choisi à la création (non modifiable ensuite) pour un produit fixe non personnalisable : galerie de **médias** gérée par le commerçant (jusqu'à 12 images JPG / PNG / WebP 5 Mo max ou vidéos MP4 / WebM 30 Mo max, vignette choisie explicitement, publication refusée sans média, dépublication automatique si le dernier média est supprimé). Côté client, fiche dédiée `produit.html?id=…` (galerie, prix HT / TVA / TTC dynamique, quantité, stock), visionneuse plein écran des images et vidéos (navigation précédent/suivant, clavier, focus) et commande directe `POST /api/orders/simple` sans configurateur 3D ni calques, avec le même suivi, PDF et notifications qu'une demande classique. |
+| Espace commerçant | Onglets **Produits** (liste, création / édition, type personnalisable 3D ou simple, modèle 3D, surfaces, éléments 3D, TVA, stock, images prédéfinies en vignettes pour les produits 3D, panneau médias pour les produits simples) et **Demandes de devis** (cartes repliables avec statut, paiement et total TTC en en-tête, recherche, filtre, export CSV, réponse, devis/remise/acompte, statut, paiement simulé/Stripe, PDF ; ouverture directe via `#order-id`). Les surfaces s'éditent en accordéon (accès rapide par puces, tout déplier/replier, résumé par surface) avec copier/coller de palette couleur/finition, duplication d'option et copie de référence hexadécimale ; les enregistrements mettent à jour l'interface sans rechargement et les réponses obsolètes d'une sélection rapide de produit sont ignorées (`AbortController`). Les imports multiples de médias et d'images prédéfinies passent par une file d'attente côté client (validation format / taille / quota, progression, bilan des succès et échecs). |
+| Modèle 3D | Import `.glb` (50 Mo max), détection des **matériaux nommés** par parseur GLB maison (`backend/app/glb.py`), cache LRU des matériaux relus depuis le fichier. |
+| Éléments 3D du modèle | Sur un produit personnalisable, le commerçant ajoute jusqu'à 12 **éléments 3D** (`MAX_MODEL_SLOTS`) : **Pièce 3D** (variantes `.glb`, jusqu'à 24 options par élément, libellé, supplément, option par défaut) ou **Texte 3D** (texte saisi par le client, longueur maximale, taille / profondeur, couleurs proposées). Chaque élément est ancré à un nœud du modèle, peut remplacer un nœud et applique une transformation position / rotation / échelle bornée. Côté client : choix de la variante, saisie du texte et de sa couleur dans le configurateur, supplément intégré au prix, à la configuration partagée, au devis, au PDF, au suivi et à l'export GLB ; les miniatures générées côté dashboard appliquent les pièces par défaut. |
+| Miniatures 3D | Miniature d'un produit personnalisable générée côté client (Three.js) à l'import du `.glb`, à la publication ou via « Recapturer la miniature », stockée dans `backend/data/thumbnails/` et servie par `/api/uploads/thumbnails/{f}` ; les options par défaut des surfaces (couleur, finition, couleur de repli des surfaces image) sont appliquées. Le catalogue affiche la miniature stockée sans charger le GLB ; à défaut il génère une miniature temporaire en `sessionStorage`. |
 | Surfaces personnalisables | Par matériau : **Couleur**, **Finition** ou **Image client**. Projection configurable : automatique, UV du modèle, dessus, dôme, face, côté. |
 | Calques d'images | Jusqu'à **4 calques superposables** (`MAX_IMAGE_LAYERS`) sur une même surface, prédéfinis ou importés, avec opacité, zoom, déplacement, rotation, miroir, modes Ajuster / Remplir, **modes de fusion avancés** (multiplier, screen, overlay, etc.), réorganisation (dessus / dessous), retrait calque par calque. Le supplément image est facturé **une seule fois par surface**, quel que soit le nombre de calques. |
-| Export 3D | Export du produit personnalisé en **GLB** (géométrie + textures / calques composites) depuis le configurateur, via `GLTFExporter`. |
+| Export 3D | Export du produit personnalisé en **GLB** (géométrie + textures / calques composites + éléments 3D sélectionnés) depuis le configurateur, via `GLTFExporter`. |
 | Images prédéfinies | Ajout / libellé / suppression par le commerçant (PNG / JPEG / WebP, 5 Mo max). Galerie côté client avec **recherche et tri** (ordre proposé, libellé A→Z / Z→A), bouton « + » pour superposer, clic pour remplacer le calque actif. L'import d'une image personnelle reste toujours possible. |
 | Configurateur 3D | Scène Three.js (éclairage studio, ombres, `OrbitControls`), composition des calques sur canvas avant projection texture, prix HT / TVA / TTC recalculé en direct, **annuler / rétablir** (boutons + `Ctrl+Z` / `Ctrl+Maj+Z` / `Ctrl+Y`), glisser-déposer d'images, messages d'erreur explicites si WebGL ou le modèle 3D est indisponible. |
 | Image client | Upload public PNG / JPEG / WebP (5 Mo, 4096 px max, validation Pillow), cadrage par défaut « Remplir » à -90°, image mémorisée lors d'un passage temporaire à une couleur et réapplicable en un clic. |
@@ -40,10 +42,10 @@ remise / acompte et paiement simulé ou en ligne (Stripe), et de suivre leurs de
 | Paiement | Statuts `unpaid`, `deposit_paid`, `paid`, `refunded` ; mode **simulé** par défaut (référence `SIM-…`, aucun débit) ou mode **Stripe Checkout** (`PAYMENT_MODE=stripe`) : sessions acompte/solde, webhooks signés idempotents (`payment_events`), réconciliation montant/devise, remboursement Stripe en cas de refus après paiement. |
 | Devis PDF / CSV | PDF ReportLab enrichi (configuration, remise, TVA, acompte, paiement, réponse), accès propriétaire commerçant / client ou lien de suivi signé. **Archivage versionné** des PDF sur disque (`order_pdf_archives`) avec hash SHA-256, en-têtes `X-PDF-Version` / `X-PDF-SHA256`, purge selon rétention. Export CSV UTF-8 sécurisé contre les formules. |
 | Notifications | Cloche in-app avec **SSE** (`/api/notifications/stream`) : snapshot initial `sync`, événements `notification` en direct, heartbeat, reconnexion automatique, repli sur polling 60 s. Publication après commit DB. E-mails SMTP optionnels et **Web Push** (service worker + abonnements VAPID). |
-| Web Push | Abonnement navigateur par utilisateur (jusqu'à `MAX_PUSH_SUBSCRIPTIONS_PER_USER`), endpoint HTTPS, clés VAPID générées localement en développement ou fournies par `.env` en production, envoi en tâche de fond après notifications (commande, devis, statut, paiement), test depuis le panneau notifications. |
+| Web Push | Abonnement navigateur par utilisateur (jusqu'à `MAX_PUSH_SUBSCRIPTIONS_PER_USER`), endpoint HTTPS, clés VAPID générées localement en développement ou fournies par `.env` en production, envoi en tâche de fond après notifications (commande, devis, statut, paiement) ; route de test `POST /api/push/test` disponible côté API (aucun bouton dans l'interface). |
 | Suivi client | Page « Mes demandes » (compte client) ou lien public signé `mes-demandes.html?token=…` sans données personnelles sensibles ; cartes repliables (total TTC, statut et paiement en en-tête) ; paiement simulé ou redirection Stripe Checkout, retour `payment=success|cancel`, téléchargement PDF. |
 | Multi-instances | Optionnel avec `REDIS_URL` : broker SSE Redis pub/sub, rate limits atomiques (script Lua Redis), verrou de maintenance partagé, migrations SQLite `BEGIN IMMEDIATE`. Sans Redis : repli mémoire (mono-processus). |
-| Maintenance & sauvegarde | Purge périodique des aperçus / images orphelins, PDF orphelins et configurations anonymes orphelines (sans commande, `CONFIG_ORPHAN_RETENTION_DAYS`), rétention des archives PDF, script de sauvegarde SQLite cohérente (`backend/scripts/backup_db.py`). |
+| Maintenance & sauvegarde | Purge périodique des aperçus, images / presets / médias et miniatures orphelins, PDF orphelins et configurations anonymes orphelines (sans commande, `CONFIG_ORPHAN_RETENTION_DAYS`), rétention des archives PDF, script de sauvegarde SQLite cohérente (`backend/scripts/backup_db.py`). |
 | Déploiement | Dockerfile multi-stage (build Vite + runtime Python non-root) avec healthcheck `/api/health`, `docker-compose.yml` avec service Redis et volume de données persistant, workflow GitHub Actions (Ruff + pytest, syntaxe JS, ESLint + Vitest + build Vite, E2E Playwright). |
 
 ---
@@ -66,14 +68,15 @@ Projet_licence/
 │   │   ├── emailer.py           # e-mails SMTP optionnels (devis, reset, paiements)
 │   │   ├── google_oauth.py      # OAuth 2.0 Google
 │   │   ├── glb.py               # parseur GLB (matériaux / maillages)
+│   │   ├── model_slots.py       # éléments 3D (pièces GLB / texte) : validation + résolution prix
 │   │   ├── order_pdf.py         # génération des PDF
 │   │   ├── rate_limit.py        # limitation de débit (mémoire ou Redis Lua)
 │   │   ├── maintenance.py       # purge des fichiers/configurations orphelins + verrou Redis
 │   │   ├── schemas.py           # modèles Pydantic
 │   │   └── routers/
 │   │       ├── auth.py          # comptes, reset, Google
-│   │       ├── products.py      # produits, surfaces, presets, médias des produits simples
-│   │       ├── uploads.py       # images, vidéos médias, modèles, aperçus
+│   │       ├── products.py      # produits, surfaces, presets, médias, miniatures, éléments 3D
+│   │       ├── uploads.py       # images, vidéos médias, modèles, aperçus, miniatures
 │   │       ├── configurations.py# configurations partagées + calques
 │   │       ├── orders.py        # devis, TVA, remises, stock, paiements simulés/Stripe
 │   │       ├── payments.py      # config paiement + webhook Stripe
@@ -94,6 +97,9 @@ Projet_licence/
 │   │   ├── test_phase4_push.py
 │   │   ├── test_phase5_stripe.py
 │   │   ├── test_phase6_redis.py
+│   │   ├── test_dashboard_performance.py
+│   │   ├── test_model_slots.py
+│   │   ├── test_product_thumbnails.py
 │   │   └── test_simple_products.py
 │   ├── requirements.txt         # dépendances runtime épinglées
 │   ├── requirements-dev.txt     # + pytest et ruff
@@ -108,8 +114,9 @@ Projet_licence/
 │   ├── dashboard.html           # espace commerçant
 │   ├── css/style.css
 │   ├── public/sw.js             # service worker Web Push
-│   ├── vendor/three/            # Three.js r170 + addons vendorisés
-│   ├── tests/                   # tests Vitest (image-transform, blend-modes)
+│   ├── assets/fonts/            # police typeface JSON pour le texte 3D
+│   ├── vendor/three/            # Three.js r170 + addons vendorisés (dont TextGeometry, FontLoader, GLTFExporter)
+│   ├── tests/                   # tests Vitest (image-transform, blend-modes, thumbnail-defaults, customization-palette, model-elements, upload-queue)
 │   ├── package.json / vite.config.js
 │   ├── eslint.config.js         # configuration ESLint
 │   └── js/
@@ -119,18 +126,23 @@ Projet_licence/
 │       ├── auth.js              # connexion / inscription / Google
 │       ├── account.js           # compte, reset, mot de passe oublié
 │       ├── catalog.js           # catalogue + recherche + miniatures 3D
-│       ├── dashboard.js         # produits, surfaces, presets, devis, paiements
-│       ├── viewer.js            # scène Three.js, composition des calques, export GLB
+│       ├── dashboard.js         # produits, surfaces, éléments 3D, presets, devis, paiements
+│       ├── viewer.js            # scène Three.js, composition des calques, éléments 3D, export GLB
+│       ├── model-elements.js    # transformations, sélections et suppléments des éléments 3D
+│       ├── upload-queue.js      # validation locale + file d'import multiple (médias / presets)
+│       ├── finish-presets.js    # presets de finition partagés (viewer + miniatures)
+│       ├── customization-palette.js # palettes couleur/finition (copier/coller, duplication)
 │       ├── blend-modes.js       # modes de fusion canvas des calques
 │       ├── image-transform.js   # bornage, contain/cover, matrices UV
-│       ├── thumbnail.js         # miniatures 3D du catalogue
-│       ├── configurator.js      # calques, fusion, prix, undo/redo, brouillon, partage, devis, GLB
-│       ├── simple-product.js    # galerie produit simple, totaux dynamiques, commande
+│       ├── thumbnail-defaults.js # options par défaut des surfaces pour les miniatures
+│       ├── thumbnail.js         # miniatures 3D (catalogue et dashboard, pièces par défaut)
+│       ├── configurator.js      # calques, fusion, éléments 3D, prix, undo/redo, brouillon, partage, devis, GLB
+│       ├── simple-product.js    # galerie produit simple, visionneuse plein écran, commande
 │       └── my-orders.js         # demandes client / suivi public + paiements simulés/Stripe
 ├── e2e/
 │   ├── package.json
 │   ├── playwright.config.js
-│   └── tests/                   # catalogue/auth, compte, configurateur/devis/SSE, produit simple
+│   └── tests/                   # catalogue/auth, compte, configurateur/devis/SSE, dashboard, éléments 3D, miniatures, produit simple
 ├── .github/workflows/ci.yml     # Ruff/pytest + syntaxe JS + ESLint/Vitest/build + Playwright
 ├── Dockerfile
 ├── docker-compose.yml           # forma3d + redis + volumes persistants
@@ -384,17 +396,23 @@ Routes préfixées par `/api` (documentation complète sur `/api/docs`).
 | POST | `/auth/forgot-password`, `/auth/reset-password` | public | Réinitialisation par jeton haché à usage unique |
 | POST | `/auth/change-password` | connecté | Changement de mot de passe (invalide les sessions) |
 | GET | `/auth/me`, `/auth/providers`, `/auth/google/login`, `/auth/google/callback` | variable | Profil, disponibilité Google, flux OAuth client |
-| GET | `/products`, `/products/{id}` | public | Catalogue publié / détail + surfaces + presets + médias (`product_type`, `thumbnail_url`, `media`) |
+| GET | `/products`, `/products/{id}` | public | Catalogue publié / détail + surfaces + presets + médias + éléments 3D (`product_type`, `thumbnail_url`, `media`, `model_slots`) |
 | GET | `/products/mine` | commerçant | Ses produits (brouillons inclus) |
 | POST / PATCH / DELETE | `/products`, `/products/{id}` | commerçant propriétaire | CRUD (type `customizable` / `simple`, prix HT, TVA, stock, publication) |
 | POST / GET / DELETE | `/products/{id}/media`, `/products/{id}/media/{media_id}/thumbnail`, `/products/{id}/media/{media_id}` | commerçant propriétaire (produit simple) | Ajout d'image (5 Mo) ou vidéo MP4 / WebM (30 Mo), 12 médias max, choix de vignette, suppression (promotion et dépublication automatiques) |
 | POST | `/products/{id}/model` | commerçant propriétaire | Upload `.glb` + détection matériaux (produits personnalisables uniquement) |
-| GET | `/products/{id}/materials` | commerçant propriétaire | Matériaux détectés + surfaces |
+| POST | `/products/{id}/thumbnail` | commerçant propriétaire | Miniature PNG/WebP (≤ 5 Mo) d'un produit personnalisable, générée depuis le modèle 3D ou recapturée depuis le tableau de bord |
+| GET | `/products/{id}/materials` | commerçant propriétaire | Matériaux et nœuds détectés + surfaces + éléments 3D |
 | PUT | `/products/{id}/customization` | commerçant propriétaire | Surfaces, options, projections |
+| GET / POST | `/products/{id}/model-slots` | public (publié) / commerçant propriétaire | Liste / création d'éléments 3D (`part` ou `text`) ancrés à un nœud du modèle |
+| PATCH / DELETE | `/products/{id}/model-slots/{slot_id}` | commerçant propriétaire | Modification (libellé, ancrage, transformation, taille, longueur) / suppression d'un élément 3D |
+| POST | `/products/{id}/model-slots/{slot_id}/part-options` | commerçant propriétaire | Ajout d'une variante `.glb` (libellé, supplément, option par défaut) à une pièce 3D |
+| POST | `/products/{id}/model-slots/{slot_id}/text-options` | commerçant propriétaire | Ajout d'une couleur de texte 3D (libellé, couleur, supplément, option par défaut) |
+| PATCH / DELETE | `/products/{id}/model-slots/{slot_id}/options/{option_id}` | commerçant propriétaire | Modification (libellé, couleur, supplément, défaut) / suppression logique d'une option d'élément 3D |
 | GET / POST | `/products/{id}/presets` | public (publié) / propriétaire | Liste / ajout d'images prédéfinies |
 | DELETE | `/products/{id}/presets/{preset_id}` | commerçant propriétaire | Suppression logique d'un preset |
 | POST | `/uploads/texture` | public (produit publié) ou propriétaire | Upload image client (rate limit) |
-| GET | `/uploads/textures/{f}`, `/uploads/presets/{f}`, `/uploads/previews/{f}`, `/uploads/media/{f}`, `/models/{f}` | public | Fichiers servis avec `Content-Type` explicite (médias avec support `Range`) |
+| GET | `/uploads/textures/{f}`, `/uploads/presets/{f}`, `/uploads/previews/{f}`, `/uploads/media/{f}`, `/uploads/thumbnails/{f}`, `/models/{f}` | public | Fichiers servis avec `Content-Type` explicite (médias avec support `Range`) |
 | POST | `/configurations` | public (client optionnel) | Calcule le prix serveur (calques, max 4, supplément image unique) et crée un partage (refusé pour un produit simple) |
 | GET | `/configurations/{share_code}` | public (produit publié) ou propriétaire | Restaure la configuration (couleurs, calques, transforms, opacités) |
 | POST | `/orders` | public (client optionnel) | Demande de devis : stock, TVA, aperçu WebP, honeypot, rate limit, notification + jeton de suivi |
@@ -407,7 +425,7 @@ Routes préfixées par `/api` (documentation complète sur `/api/docs`).
 | PATCH | `/orders/{id}/quote` | commerçant propriétaire | Remise (`percent` / `amount`) et acompte, tant qu'aucun paiement |
 | PATCH | `/orders/{id}/status` | commerçant propriétaire | Statut (`pending`, `accepted`, `refused`, `completed`) + réponse ; stock, notifications, remboursement simulé ou Stripe |
 | GET / POST | `/payments/config`, `/payments/stripe/webhook` | public / Stripe signé | Mode de paiement actif / réception idempotente des événements Stripe |
-| GET / POST / DELETE | `/push/config`, `/push/subscribe`, `/push/test` | public / connecté | Configuration VAPID, gestion des abonnements Web Push, envoi de test |
+| GET / POST / DELETE | `/push/config` (GET), `/push/subscribe` (POST/DELETE), `/push/test` (POST) | public / connecté | Configuration VAPID, gestion des abonnements Web Push, envoi de test |
 | GET | `/notifications`, `/notifications/stream` | connecté | Liste / flux SSE (`sync`, `notification`, heartbeat) ; Redis en multi-instances |
 | PATCH / POST | `/notifications/{id}/read`, `/notifications/read-all` | destinataire | Lecture des notifications |
 | GET | `/health` | public | Vérification base de données |
@@ -423,13 +441,20 @@ Routes préfixées par `/api` (documentation complète sur `/api/docs`).
 .\.venv\Scripts\python.exe -m pytest backend\tests -q
 ```
 
-État actuel : **Ruff OK**, **62 tests passent** (base temporaire `FORMA_DATA_DIR`, SMTP désactivé,
+État actuel : **Ruff OK**, **72 tests passent** (base temporaire `FORMA_DATA_DIR`, SMTP désactivé,
 Redis non connecté et testé par adaptateurs simulés, rate limits élevés). Couverture principale :
 
 - authentification, rôles, cookie httpOnly, anti-CSRF, rate limits, reset / changement de mot de
   passe, OAuth Google simulé, configuration de production ;
 - produits, upload GLB / images, presets, prix serveur, calques (max 4, validation, prix unique,
   transformations et opacités bornées, modes de fusion, compatibilité ancien format) ;
+- miniatures 3D stockées : validation PNG/WebP et taille, remplacement, exposition dans la liste
+  et le détail, invalidation au remplacement du modèle, suppression avec le produit, purge des
+  fichiers orphelins ; cache LRU des matériaux relus depuis un GLB et agrégats de la liste
+  commerçant (`slots_count`, `pending_orders`) ;
+- éléments 3D du modèle : création / modification / suppression de pièces GLB et textes 3D, gardes
+  de type et de propriété, validation des transformations, upload et résolution des options avec
+  suppléments, intégration aux configurations partagées, devis, PDF et nettoyage des fichiers ;
 - produits simples : création et type immuable, uploads images / vidéos (validation, limites,
   gardes de rôle et de type), vignette, suppression / promotion / dépublication, commande directe
   (totaux TVA, stock, honeypot, suivi public, PDF sans ligne Configuration), purge des médias
@@ -452,13 +477,20 @@ npm test
 npm run build
 ```
 
+État actuel : **48 tests Vitest** répartis en 6 fichiers (`image-transform`, `blend-modes`,
+`thumbnail-defaults`, `customization-palette`, `model-elements`, `upload-queue`).
+
 ### Tests E2E (Playwright)
 
-Les tests E2E sont dans `e2e/tests/` : catalogue et rôles, inscription / changement de mot de
-passe / reset, configurateur multi-calques + undo/redo + modes de fusion + export GLB + devis +
-SSE notification commerçant + PDF + suivi client + cartes de demandes repliables, et produit
-simple (création commerçant, upload et choix de vignette, publication, fiche publique, commande
-directe, suivi client / commerçant et PDF).
+Les tests E2E sont dans `e2e/tests/` (8 tests) : catalogue et rôles, inscription / changement de
+mot de passe / reset, configurateur multi-calques + undo/redo + modes de fusion + export GLB +
+devis + SSE notification commerçant + PDF + suivi client + cartes de demandes repliables,
+dashboard commerçant (palette copier/coller, duplication d'options, accordéon des surfaces,
+sauvegardes sans rechargement, protection contre les réponses obsolètes), éléments 3D (création
+de pièce GLB et de texte 3D côté commerçant, choix / saisie et couleur côté client, partage,
+export GLB), miniatures 3D stockées (génération, affichage, recapture, invalidation), et produit
+simple (création commerçant, upload et choix de vignette, publication, fiche publique, visionneuse
+plein écran, commande directe, suivi client / commerçant et PDF).
 
 ```powershell
 # Terminal 1 : données de démo + serveur (frontend/dist construit)
@@ -526,8 +558,8 @@ $env:E2E_CHANNEL = "msedge"; npx playwright test
   l'injection de formules.
 - **Notifications** : diffusion aux seuls destinataires authentifiés ; SSE avec heartbeat,
   publication après commit DB, broker mémoire ou Redis pub/sub ; repli local si Redis tombe.
-- **Fichiers** : purge périodique des fichiers orphelins (aperçus, images, presets, PDF), rétention
-  des archives PDF, nettoyage des fichiers liés à un produit supprimé.
+- **Fichiers** : purge périodique des fichiers orphelins (aperçus, images, presets, médias,
+  miniatures, PDF), rétention des archives PDF, nettoyage des fichiers liés à un produit supprimé.
 - **Frontend** : contenu inséré via `textContent` ou échappement HTML ; échappement des URL et
   attributs ; page de suivi public sans coordonnées client.
 - **Parsing GLB** sans dépendance : lecture directe du conteneur glTF 2.0 binaire.
